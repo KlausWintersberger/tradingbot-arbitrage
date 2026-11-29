@@ -123,12 +123,6 @@ def collect(db,args):
                         if m["venue"]==venue and clock()<m["start"]:
                             try:
                                 book=snapshot(feed,m)
-                                if args.verify and n % getattr(args,"verify_every",10)==0:
-                                    try:
-                                        book["quote_check"]=compare_quote(feed,m,book)
-                                    except (OSError,KeyError,ValueError,TypeError,ArithmeticError) as exc:
-                                        book["quote_check"]={"match":False,"error":str(exc)}
-                                    logging.info("quote_check %s %s",m["market"],book["quote_check"])
                                 result.append((m,book,None))
                             except (OSError,KeyError,ValueError,TypeError,ArithmeticError) as exc:
                                 result.append((m,None,str(exc)))
@@ -145,6 +139,24 @@ def collect(db,args):
                     high=max(high+1,clock())
                     persist_batch(db,high,cycle,captured,resources)
                     observed.extend(m for m,b in captured)
+                    if args.verify and n % args.verify_every==0:
+                        def verify_venue(venue,feed):
+                            checks=[]
+                            for m,b in captured:
+                                if m["venue"]==venue:
+                                    try:
+                                        check=compare_quote(feed,m,b)
+                                    except (OSError,KeyError,ValueError,TypeError,ArithmeticError) as exc:
+                                        check={"match":False,"error":str(exc)}
+                                    checks.append((m,check))
+                            return checks
+                        checks=[pool.submit(verify_venue,v,f) for v,f in zip(("PM","K"),feeds)]
+                        verified=[item for job in checks for item in job.result()]
+                        with db:
+                            for m,check in verified:
+                                db.execute("""UPDATE books SET body=json_set(body,'$.quote_check',json(?))
+                                    WHERE cycle=? AND ref=?""",(packed(check),high,digest(m)))
+                                logging.info("quote_check %s match=%s",m["market"],check["match"])
             logging.info("cycle=%s books=%s matched_contract_pairs=%s",cycle,counts,len(list(pairs(eligible))))
             if args.require_both and (min(counts.values())==0 or not list(pairs(observed))):
                 raise RuntimeError("live smoke test lacks two venues and a matched pregame fixture")
@@ -203,7 +215,7 @@ def replay(db,models,reviews,after=-1,source=None):
             continue
         books={(m["venue"],m["market"]):b for m,b in rows}
         markets=[m for m,_ in rows]
-        end=max(max(b["received"],b.get("released") or 0,(b.get("quote_check") or {}).get("received",0)) for _,b in rows)
+        end=max(max(b["received"],b.get("released") or (b.get("quote_check") or {}).get("received",0)) for _,b in rows)
         ordered=[]
         for a,b in pairs(markets):
             quotes=[books[(m["venue"],m["market"])] for m in (a,b)]

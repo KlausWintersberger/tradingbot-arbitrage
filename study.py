@@ -30,6 +30,7 @@ def study(db,out,transport="rest",reviews=()):
     open_gaps={}
     episodes=[]
     risk={}
+    best_rebated=None
     count_overlap=count_fresh=0
     if transport=="rest":
         observations=tape(db)
@@ -101,11 +102,18 @@ def study(db,out,transport="rest",reviews=()):
                     fees=None if pm["rate"] is None or k["rate"] is None else sum(
                         fee(m["venue"],w[2],number(m["rate"]),Decimal(1)) for m,w in zip((pm,k),walks))
                     if fees is not None:
+                        rebate=None
+                        if stamp("2026-11-21T05:01:00Z")<=now<stamp("2027-01-01T05:00:00Z") and number(pm["rate"])==Decimal(".0695"):
+                            rebate=Decimal(".70")*fee("PM",walks[0][2],number(pm["rate"]),Decimal(1))
                         risk_key=(pm["market"],k["market"],s)
                         outlay=cost+fees
+                        if rebate is not None:
+                            value=1-outlay+rebate
+                            best_rebated=value if best_rebated is None else max(value,best_rebated)
                         if risk_key not in risk or outlay<risk[risk_key]["outlay"]:
                             risk[risk_key]=dict(pm=risk_key[0],kalshi=risk_key[1],pm_side=s,k_side=other,at_ms=now,
                                 cost=cost,fees=fees,outlay=outlay,normal_net=1-outlay,independent_floor_net=-outlay,
+                                pm_rebate_estimate=rebate,normal_net_after_rebate=1-outlay+rebate if rebate is not None else None,
                                 joint_fresh=jointly_fresh,settlement=reason)
                     routes[pm[s]].append((cost,fees,now,pair,jointly_fresh,k["yes"]))
             for team,offers in routes.items():
@@ -136,7 +144,7 @@ def study(db,out,transport="rest",reviews=()):
             pairs=len(f["checked"]),reviewed_pairs=len(f["accepted"]),assessment_groups=f["observations"],
             reasons=sorted(f["reasons"])))
     write("games","teams start pm_listings kalshi_listings pairs reviewed_pairs assessment_groups reasons",games)
-    write("exposure","pm kalshi pm_side k_side at_ms cost fees outlay normal_net independent_floor_net joint_fresh settlement",risk.values())
+    write("exposure","pm kalshi pm_side k_side at_ms cost fees outlay normal_net independent_floor_net pm_rebate_estimate normal_net_after_rebate joint_fresh settlement",risk.values())
     for e in episodes:
         e["span_ms"]=e["last_ms"]-e["first_ms"]
     write("gap_runs","teams start pm_team first_ms last_ms span_ms last_gap_ms sightings first_pm first_kalshi first_cost first_fees cash_at_risk_if_zero_payout fresh_sightings closed",episodes)
@@ -150,7 +158,8 @@ def study(db,out,transport="rest",reviews=()):
     summary=dict(distinct_games=len(games),matched_games=sum(g["pairs"]>0 for g in games),distinct_pairs=checked,
          ever_reviewed=accepted,rejected_all_observations=checked-accepted,
          rejection_rate=(checked-accepted)/checked if checked else None,overlap_assessments=count_overlap,
-         jointly_fresh_assessments=count_fresh,gap_runs=len(episodes),gap_sightings=sum(e["sightings"] for e in episodes))
+         jointly_fresh_assessments=count_fresh,gap_runs=len(episodes),gap_sightings=sum(e["sightings"] for e in episodes),
+         best_normal_net_after_rebate=best_rebated)
     write("coverage"," ".join(summary),[summary])
     return summary
 
@@ -166,4 +175,4 @@ if __name__=="__main__":
     reviews=json.loads(Path(args.reviews).read_text()) if args.reviews else []
     with closing(connect(args.db)) as db:
         db.execute("BEGIN")
-        print(json.dumps(study(db,args.out,args.transport,reviews)))
+        print(json.dumps(study(db,args.out,args.transport,reviews),default=str))

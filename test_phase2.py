@@ -78,6 +78,16 @@ class Phase2(unittest.TestCase):
         db.execute("UPDATE batches SET ready=NULL")
         self.assertFalse(list(tape(db)))
 
+    def test_later_independent_check_cannot_move_paper_decision_time(self):
+        db=connect(":memory:")
+        self.addCleanup(db.close)
+        rows=[(m,dict(quotes(100),quote_check={"received":9000,"match":True})) for m in self.ms]
+        with patch("nba.clock",return_value=150):
+            persist_batch(db,90,80,rows,Resources())
+        model=Paper()
+        replay(db,[model],[self.review])
+        self.assertEqual(model.signals[0]["first_ms"],150)
+
     def test_unique_game_gap_across_mirrors_outage_and_reopening(self):
         db=connect(":memory:")
         self.addCleanup(db.close)
