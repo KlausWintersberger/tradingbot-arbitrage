@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS books (
  sent INTEGER NOT NULL, received INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE(cycle,ref));
 CREATE INDEX IF NOT EXISTS replay ON books(cycle,received,id);
 CREATE TABLE IF NOT EXISTS issues (ms INTEGER, stage TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS stream_events(id INTEGER PRIMARY KEY, venue TEXT NOT NULL,
+ ref TEXT REFERENCES instruments(key), received INTEGER NOT NULL, body TEXT, dedupe TEXT UNIQUE);
+CREATE INDEX IF NOT EXISTS stream_time ON stream_events(received);
 CREATE TABLE IF NOT EXISTS resolutions (pm TEXT, kalshi TEXT, observed_ms INTEGER,
  pm_yes TEXT, k_yes TEXT, evidence TEXT, PRIMARY KEY(pm,kalshi));
 """
@@ -39,10 +42,9 @@ def issue(db,stage,msg):
 
 def save(db,cycle,m,b):
     key=digest(m)
-    with db:
-        db.execute("INSERT OR IGNORE INTO instruments VALUES(?,?,?,?)",(key,m["venue"],m["market"],packed(m)))
-        db.execute("INSERT OR IGNORE INTO books(cycle,ref,sent,received,body) VALUES(?,?,?,?,?)",
-                   (cycle,key,b["sent"],b["received"],packed(b)))
+    db.execute("INSERT OR IGNORE INTO instruments VALUES(?,?,?,?)",(key,m["venue"],m["market"],packed(m)))
+    db.execute("INSERT OR IGNORE INTO books(cycle,ref,sent,received,body) VALUES(?,?,?,?,?)",
+               (cycle,key,b["sent"],b["received"],packed(b)))
 
 def current_groups(markets):
     groups={}
@@ -55,7 +57,7 @@ def pairs(markets):
     for group in current_groups(markets).values():
         pm=[m for m in group if m["venue"]=="PM"]
         ks=[m for m in group if m["venue"]=="K"]
-        if len(pm)==1 and len({m["event"] for m in ks})==1 and len({m["yes"] for m in ks})==len(ks):
+        if not any(m.get("ambiguous") for m in group) and len(pm)==1 and len({m["event"] for m in ks})==1 and len({m["yes"] for m in ks})==len(ks):
             for k in ks:
                 yield pm[0],k
 
@@ -85,8 +87,11 @@ def collect(db,args):
             selected=sorted(grouped,key=lambda k:(k[1],k[0]))[:args.games]
             cycle=clock()
             counts={"PM":0,"K":0}
+            captured=[]
             for key in selected:
                 group=grouped[key]
+                ambiguous=any(len({m["event"] for m in group if m["venue"]==v})>1 for v in ("PM","K"))
+                ambiguous |= sum(m["venue"]=="PM" for m in group)>1
                 def pull(venue,feed):
                     result=[]
                     for m in group:
@@ -94,7 +99,10 @@ def collect(db,args):
                             try:
                                 book=snapshot(feed,m)
                                 if args.verify and n==0:
-                                    book["quote_check"]=compare_quote(feed,m,book)
+                                    try:
+                                        book["quote_check"]=compare_quote(feed,m,book)
+                                    except (OSError,KeyError,ValueError,TypeError,ArithmeticError) as exc:
+                                        book["quote_check"]={"match":False,"error":str(exc)}
                                     logging.info("quote_check %s %s",m["market"],book["quote_check"])
                                 result.append((m,book,None))
                             except (OSError,KeyError,ValueError,TypeError,ArithmeticError) as exc:
@@ -106,10 +114,13 @@ def collect(db,args):
                         if error:
                             issue(db,m["market"],error)
                         else:
-                            save(db,cycle,m,b)
+                            captured.append((dict(m,ambiguous=ambiguous),b))
                             counts[m["venue"]]+=1
+            with db:
+                for m,b in captured:
+                    save(db,cycle,m,b)
             logging.info("cycle=%s books=%s matched_contract_pairs=%s",cycle,counts,len(list(pairs(eligible))))
-            if args.require_both and (min(counts.values())==0 or not list(pairs([m for k in selected for m in grouped[k]]))):
+            if args.require_both and (min(counts.values())==0 or not list(pairs([m for m,b in captured]))):
                 raise RuntimeError("live smoke test lacks two venues and a matched pregame fixture")
             n+=1
             if not args.cycles or n<args.cycles:
@@ -122,24 +133,29 @@ def export_csv(path,columns,rows):
         for row in rows:
             writer.writerow({k:packed(v) if isinstance(v,(list,dict)) else v for k,v in row.items()})
 
-def tape(db):
+def tape(db,after=-1):
     for cycle, rows in groupby(db.execute("""SELECT cycle,definition,body FROM books
-        JOIN instruments ON key=ref ORDER BY cycle,received,id"""),lambda r:r[0]):
+        JOIN instruments ON key=ref WHERE cycle>? ORDER BY cycle,received,id""",(after,)),lambda r:r[0]):
         yield cycle,[(json.loads(m),json.loads(b)) for _,m,b in rows]
 
-SIGNAL="pm kalshi pm_side k_side first_ms last_ms eligible reason qty top_sum cost fees slippage gross normal_net net roi payout limits rates".split()
+SIGNAL="pm kalshi pm_side k_side first_ms last_ms eligible reason qty available_qty executable_qty top_sum cost fees slippage gross normal_net net roi payout limits rates".split()
 FILLS="pm kalshi pm_side k_side decision_ms observed_ms requested pm_qty k_qty pm_cost k_cost pm_fee k_fee pm_fill_ms k_fill_ms unhedged status settled_ms holding_ms pnl".split()
 
-def replay(db,models,reviews):
+def replay(db,models,reviews,after=-1,source=None):
     resolutions=iter(db.execute("SELECT pm,kalshi,observed_ms,pm_yes,k_yes FROM resolutions ORDER BY observed_ms"))
     settlement=next(resolutions,None)
-    for _,rows in tape(db):
+    for after,rows in (tape(db,after) if source is None else source()):
+        if not rows:
+            continue
         books={(m["venue"],m["market"]):b for m,b in rows}
         markets=[m for m,_ in rows]
+        end=max(b["received"] for _,b in rows)
         ordered=[]
         for a,b in pairs(markets):
             quotes=[books[(m["venue"],m["market"])] for m in (a,b)]
             now=max(q["received"] for q in quotes)
+            if any(q.get("stream") for q in quotes) and now<end:
+                continue
             ordered.append((now,a,b,quotes))
         for now,a,b,quotes in sorted(ordered,key=lambda item:item[0]):
             while settlement and settlement[2]<=now:
@@ -149,15 +165,16 @@ def replay(db,models,reviews):
             for model in models:
                 model.observe((a,b),quotes,now,reviews)
         # Missing counterparty snapshots cannot create a signal. They may fill one leg.
-        end=max(b["received"] for _,b in rows)
         for model in models:
             for game,p in list(model.pending.items()):
                 model.fill(game,[books.get((v,k)) for v,k in zip(("PM","K"),p["pair"])],end)
             model.expire(end)
+            model.mark(end,books)
     while settlement:
         for model in models:
             model.settle(settlement[:2],settlement[3:],settlement[2])
         settlement=next(resolutions,None)
+    return after
 
 def export(db,args):
     root=Path(args.out)
@@ -167,12 +184,16 @@ def export(db,args):
         product([args.capital,number(args.capital)*2],[args.latency,args.latency+1000],["1","1.5"])
         if args.grid else [(args.capital,args.latency,"1")])]
     db.execute("BEGIN")  # All exports and scenarios use exactly one SQLite read snapshot.
-    replay(db,models,reviews)
+    from streamfeed import stream_tape
+    streaming=getattr(args,"transport","rest")=="stream"
+    source=lambda:stream_tape(db) if streaming else tape(db)
+    replay(db,models,reviews,source=source)
     def instruments():
         for ref,data in db.execute("SELECT key,definition FROM instruments ORDER BY key"):
             yield dict(ref=ref,**json.loads(data))
     export_csv(root/"instruments.csv","ref venue market event game yes no start status terms rule_hash rate volume raw".split(),instruments())
-    select="SELECT id,cycle,ref,body FROM books ORDER BY id"
+    select=("SELECT id,id,ref,body FROM stream_events WHERE ref IS NOT NULL ORDER BY id" if streaming
+            else "SELECT id,cycle,ref,body FROM books ORDER BY id")
     def snapshots():
         for i,cycle,ref,raw in db.execute(select):
             yield dict(id=i,cycle=cycle,ref=ref,**json.loads(raw))
@@ -181,11 +202,12 @@ def export(db,args):
         for b in snapshots():
             for side in ("yes","no"):
                 for price,qty in b[side]:
-                    yield dict(book_id=b["id"],side=side,price=price,qty=qty)
-    export_csv(root/"depth.csv","book_id side price qty".split(),depth())
+                    yield dict(book_id=b["id"],side=side,price=price,qty=qty,
+                               bid_side="no" if side=="yes" else "yes",bid_price=1-number(price))
+    export_csv(root/"depth.csv","book_id side price qty bid_side bid_price".split(),depth())
     def decisions():
         from paper import match
-        for cycle,rows in tape(db):
+        for cycle,rows in source():
             found=set()
             for a,b in pairs([m for m,_ in rows]):
                 now=max(q["received"] for _,q in rows)
@@ -224,7 +246,15 @@ def main():
     a.add_argument("--latency",type=int,default=500)
     a.add_argument("--quantity",type=int,default=10)
     a.add_argument("--grid",action="store_true")
+    a.add_argument("--transport",choices=("rest","stream"),default="rest")
     sub.add_parser("status")
+    sub.add_parser("stream",help="record authenticated market data for the active REST watchlist")
+    w=sub.add_parser("watch",help="Follow committed live sweeps in receipt order and print paper metrics")
+    w.add_argument("--transport",choices=("rest","stream"),default="rest")
+    w.add_argument("--reviews")
+    w.add_argument("--capital",default="100")
+    w.add_argument("--latency",type=int,default=500)
+    w.add_argument("--quantity",type=int,default=10)
     s=sub.add_parser("settle",help="Record verified final YES values for a paper position")
     for key in ["pm","kalshi","pm_yes","k_yes","evidence"]:
         s.add_argument(key)
@@ -237,12 +267,33 @@ def main():
             collect(db,args)
         elif args.cmd=="analyze":
             export(db,args)
+        elif args.cmd=="stream":
+            import asyncio
+            from streamfeed import run
+            asyncio.run(run(db))
+        elif args.cmd=="watch":
+            models=[Paper(args.capital,args.latency,"1",args.quantity)]
+            reviews=json.loads(Path(args.reviews).read_text()) if args.reviews else []
+            last=-1
+            from streamfeed import stream_tape
+            while True:
+                source=(lambda:stream_tape(db,last)) if args.transport=="stream" else None
+                current=replay(db,models,reviews,last,source)
+                if current!=last:
+                    print(packed(models[0].metrics()),flush=True)
+                last=current
+                time.sleep(1)
         elif args.cmd=="settle":
             if not args.evidence.strip() or any(not 0<=number(x)<=1 for x in [args.pm_yes,args.k_yes]):
                 cli.error("supply both final YES payouts in [0,1] and evidence")
-            starts=[row[0] for row in db.execute("SELECT json_extract(definition,'$.start') FROM instruments WHERE market IN (?,?) GROUP BY venue",(args.pm,args.kalshi))]
-            if len(starts)!=2 or clock()<=max(starts):
-                cli.error("both contracts must be recorded and past scheduled start")
+            definitions=[]
+            for venue,key in (("PM",args.pm),("K",args.kalshi)):
+                row=db.execute("""SELECT definition FROM books JOIN instruments ON ref=key
+                    WHERE venue=? AND market=? ORDER BY received DESC LIMIT 1""",(venue,key)).fetchone()
+                if row:
+                    definitions.append(json.loads(row[0]))
+            if not list(pairs(definitions)) or clock()<=definitions[0]["start"]:
+                cli.error("expected a recorded same-game pair past scheduled start")
             with db:
                 db.execute("INSERT INTO resolutions VALUES(?,?,?,?,?,?)",(args.pm,args.kalshi,clock(),args.pm_yes,args.k_yes,args.evidence))
         else:
@@ -250,6 +301,8 @@ def main():
                  JOIN instruments ON ref=key GROUP BY venue"""):
                 print(row[0],row[1],"snapshots; last receipt age in seconds",round((clock()-row[2])/1000,1))
             print("Recorded collection errors:",db.execute("SELECT COUNT(*) FROM issues").fetchone()[0])
+            for venue,count,last in db.execute("SELECT venue,count(*),max(received) FROM stream_events WHERE ref IS NOT NULL GROUP BY venue"):
+                print(venue,count,"stream observations; last receipt age in seconds",round((clock()-last)/1000,1))
 
 if __name__=="__main__":
     try:

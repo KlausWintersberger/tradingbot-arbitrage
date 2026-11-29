@@ -1,50 +1,86 @@
-# Polymarket US market data
+# NBA cross-exchange arbitrage research
 
-A read-only market recorder for a small watchlist. Run one process on an always-on machine with Node 26, a synchronized system clock, internet access and a local writable disk. Node supplies SQLite, HTTPS, WebSocket, Ed25519 and the test runner. There are no npm packages to install. Tested with Node 26.13.1 and Git 2.55 on Windows.
+A Windows-compatible Python recorder and paper simulator for pregame, full-game NBA winners on **Polymarket US and Kalshi**. The main research question is whether buying opposite outcomes at the two exchanges can pay back more than the combined cost under *every* permitted settlement. The system records overlapping fixtures even when their terms fail this test. All cash balances and executions are simulated.
 
-## Getting started
+## Test it in five minutes
 
-Run these commands from the repository directory. Discover lists up to 100 active market slugs. Verify samples up to five by default. Supply one or more exact slugs to keep research coverage reproducible across restarts.
+Open PowerShell with Git and Python 3.13 or newer installed. For an existing clone, open PowerShell in that checkout and start at the test command. Public collection, the database, replay and CSV export use the Python standard library.
 
-```sh
-node --test
-node collector.mjs discover
-node collector.mjs verify
-node collector.mjs collect
-```
+~~~powershell
+git clone https://github.com/KlausWintersberger/tradingbot-arbitrage.git
+cd tradingbot-arbitrage
+py -m unittest -v
+py nba.py --db trial.sqlite collect --cycles 5 --games 2 --verify
+py nba.py --db trial.sqlite status
+py audit.py --db trial.sqlite
+py nba.py --db trial.sqlite analyze --grid --out trial-export
+Import-Csv .\trial-export\matches.csv | Select-Object -First 6
+Import-Csv .\trial-export\metrics.csv | Format-Table capital,latency_ms,detected,executable,attempts,realized_pnl
+~~~
 
-Collect polls each selected book sequentially, waits one second after the full sweep, and refreshes metadata approximately every five minutes. A slow request increases the effective interval. The default discovery sample is fixed at startup. Start with a short explicit watchlist for liquid markets. Stop with Ctrl+C. Restart in the same directory to append to the same database. Set MARKET_DB to choose another path. Each response commits atomically. Keep the database and its WAL together. For backups use SQLite's online backup or stop all clients before copying the database files.
+Use **python** in place of **py** if that is your installed launcher. A sweep log shows the book count per venue. A line containing **quote_check** compares the recorded best bid and ask against a separate exchange endpoint. A changing quote can differ between the two requests. Inspect receipt times before interpreting a mismatch. An empty export with headers can be correct when the schedule contains no overlapping open games. Add **--require-both** for a smoke test that exits with an error when either feed or a common fixture is missing.
 
-For exchange-pushed updates, configure POLYMARKET_KEY_ID and POLYMARKET_SECRET_KEY through local environment variables. Then run `node collector.mjs stream SLUG`, replacing SLUG with an actual market slug. This opens only the markets socket, subscribes to book and trade messages, and keeps a parallel REST sample. Up to 100 markets per process. Reconnection opens a new subscription and records a gap. Updates missed during an outage cannot be reconstructed from a later snapshot. The idle watchdog triggers after 45 seconds without a message. Logs are JSON on stderr. Monitor poll_error, stream_gap, rejected, free disk space, and age of each market's latest observation. Use one process per watchlist. A process supervisor should restart a failed process, including when startup discovery fails.
+For a repeatable offline test, download the zipped **nba-paper-sample** from a successful GitHub Actions run while its artifact is available. Extract it, then pass the full path of its **nba.sqlite** to **--db**. The same analyze and status commands work offline. Synthetic prices and settlement vectors exist only in the test suite. [Verified sample run](https://github.com/KlausWintersberger/tradingbot-arbitrage/actions/runs/46316551807)
 
-## Research exports
+## Collect, monitor, stop and restart
 
-```sh
-node collector.mjs export levels > levels.ndjson
-node collector.mjs export stats > stats.ndjson
-node collector.mjs export terms > terms.ndjson
-node collector.mjs export observations > observations.ndjson
-```
+Run each long-running command in a separate PowerShell window in the project directory. Start one collector per database. Keep the PC awake and its clock synchronized. The default selects the next two distinct games within 48 hours. To cover a larger slate, increase **--games** and monitor the resulting sweep time.
 
-Each line is one JSON object, readable with pandas.read_json(path, lines=True). For exact decimal arithmetic, read the original raw JSON with a decimal-aware parser. SQLite views are conveniences. Numeric JSON literals can become floating point in derived views.
+~~~powershell
+py nba.py --db nba.sqlite collect --games 8 --hours 48 --verify 2>&1 | Tee-Object -FilePath collector.log -Append
+~~~
 
-| Dataset | Meaning |
+~~~powershell
+py nba.py --db nba.sqlite watch --capital 100 --latency 500 --quantity 10
+~~~
+
+~~~powershell
+py nba.py --db nba.sqlite status
+py nba.py --db nba.sqlite analyze --grid --out exports
+~~~
+
+The first command continues until **Ctrl+C**. The second reconstructs paper balances from the tape, follows newly committed sweeps and prints metrics. The third and fourth return immediately after reading the database. Use a distinct output directory for each research run you intend to keep. Restart the collector with the same database to append new observations. Restart watch with the same settings to reconstruct state. A sample cannot recover ticks missed while the PC or exchange was offline. With all processes stopped, copy the SQLite file for backup. While collecting, use SQLite's online backup API so committed WAL data is included.
+
+The collector paces requests independently at each venue, respects Retry-After, retries transient HTTP failures and logs skipped markets or outages. Each completed sweep is committed as one transaction. Discovery runs about every 30 seconds. Orders in two venues can change between requests. **--interval** adds a pause after a sweep and does not guarantee a fixed sampling frequency.
+
+## Optional WebSocket recording
+
+Both venues require authentication for their order-book channels. With authorized API credentials already available through your environment, install the optional dependencies in an isolated environment. Supply **POLYMARKET_KEY_ID**, **POLYMARKET_SECRET_KEY** (base64 Ed25519 seed), **KALSHI_KEY_ID**, and **KALSHI_KEY_PATH** (path to private RSA PEM) privately to the stream process. Keep the key file outside the checkout. The process subscribes exclusively to market data. The public workflow needs none of these.
+
+~~~powershell
+py -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements-stream.txt
+.\.venv\Scripts\python nba.py --db nba.sqlite stream
+~~~
+
+Keep **collect** running in another window for fixture discovery and status updates. To follow and export the WebSocket tape, use **watch --transport stream** and **analyze --transport stream --grid --out stream-export**. Stop stream with Ctrl+C. The recorder reconnects with backoff and writes session boundaries. A Kalshi sequence discontinuity discards local depth and requests a new snapshot. Missing source timestamps and stale quotes are ineligible for simulation. The release's real-exchange validation used the public REST transport.
+
+## How an observation becomes a paper position
+
+1. **Discover the fixture.** Polymarket US supplies league, full-game winner type, explicit long/short team sides and scheduled start. Kalshi supplies the KXNBAGAME binary markets and a related basketball milestone. Normalize NBA team abbreviations, compare both teams and require the exact same UTC tipoff. Two distinct team tickers can represent the same Kalshi game. Ambiguous fixture identities are rejected.
+2. **Check settlement.** Read both contracts, including linked product terms. A matching score or title is insufficient. Independent fair-value powers can produce different cash payouts even if normal NBA results agree. The detector rejects that language. Other pairs require a unique time-valid review keyed to both markets and term hashes. No real pair is preapproved. See the review protocol in [RESEARCH.md](RESEARCH.md).
+3. **Price both directions.** For example, a Polymarket US YES on Atlanta may hedge with a Kalshi YES on New York or NO on Atlanta. Walk the full displayed asks, include taker fees and compute normal and exceptional cash outcomes. Quantities are whole contracts at decision time with fractional displayed depth supported. Each venue must have enough simulated cash. A displayed price gap is recorded separately from an eligible quote.
+4. **Simulate arrival.** Reserve cash on both venues. For each leg, use the first usable later book observed after the configured delay and inside the order's deadline. Walk to the original limit. Price changes, insufficient size or an outage can leave one side unfilled. A second opportunity in the same game cannot reuse displayed size. The simulator allows one attempt per venue-event pair per scenario.
+5. **Account for outcomes.** Keep actual simulated acquisition cost locked until both final YES payouts have been independently verified and recorded. Report unhedged quantity immediately. Replay accounts for when the settlement information became available. Fees, time, depth and scenario assumptions stay inspectable. No money moves.
+
+After a real resolution, a human can record official YES payouts for the exact two market IDs using **settle PM_SLUG KALSHI_TICKER PM_YES_PAYOUT KALSHI_YES_PAYOUT "official evidence for both exchanges"** after the global **--db** argument. Use cash amounts in [0,1]. Supply contemporaneous source references for each venue. The command checks fixture identity and scheduled start, timestamps entry and rejects duplicate records. It cannot authenticate an operator's sources. Unverified payouts remain open. A pending order on the final observation is right-censored and appears under **pending**.
+
+## Research outputs and limits
+
+Start with **matches.csv** to understand exclusions, **books.csv** and **depth.csv** to verify quotes, **signals.csv** to study gaps, and **executions.csv** to study fills. **metrics.csv** contains one base row or eight scenarios with **--grid**. It varies capital, latency and fees on the same recording. A zero realized result can coexist with an open position. The data dictionary covers units, formulas, joins and missing observations. [DATA.md](DATA.md)
+
+Public snapshots can miss short opportunities. Displayed sizes can disappear before two orders arrive. Queue competition, matching-engine acknowledgements, account-specific adjustments, rebates and the identity of individual orders at a price level are unobserved. No paper fill establishes achievable production execution. Independent fair-price settlement currently prevents the sampled contracts from qualifying. Results and proposed empirical checks are in [RESEARCH.md](RESEARCH.md).
+
+## Implementation and official references
+
+| File | Responsibility |
 | --- | --- |
-| observations | Append-only source responses and operational events. Raw holds the original response text or event details. Venue and slug identify the instrument. ID breaks receipt-time ties. |
-| levels | Snapshot ID, bid or offer, contract price in USD and displayed quantity in contracts. Group by snapshot before calculating depth or spread. |
-| stats | Last traded price, exchange-reported shares traded and open interest. Shares traded is a reported aggregate. Summing consecutive samples double-counts it. |
-| terms | Point-in-time market question, description, rules and resolution source when present. The observed MLS market includes its settlement conditions in description and references a product terms PDF via contractTermsUrl in raw metadata. Review linked terms before matching contracts. |
+| feeds.py | Venue-specific public discovery, timestamps, prices, complete returned depth and independent quote checks |
+| streamfeed.py | Authenticated subscriptions, sequence validation, connection gaps and stream replay |
+| paper.py | Rule review, depth walking, fees, cash reservations, simulated fills, valuation and settlement |
+| nba.py | Windows CLI, SQLite persistence, bounded and continuous recording, chronological replay and CSV exports |
+| test_nba.py and test_stream.py | Offline mathematical, ingestion, failure, replay and transport tests |
 
-Use received (UTC, millisecond resolution) for information available to a simulation. Exchange time preserves source timestamp precision where provided. Empty fields mean unavailable. Replay books as independent snapshots, filter by transport, and exclude outages. Trade notifications are observations and may replay after reconnect. Prices and quoted size alone do not demonstrate executable arbitrage. Fee schedules, queue position, realized fills, settlement equivalence and execution delay remain future research inputs.
+Polymarket US discovery and subscriptions follow the US documentation. [League events](https://docs.polymarket.us/api-reference/sports/get-events-by-league-slug) · [US markets WebSocket](https://docs.polymarket.us/api-reference/websocket/markets) · [US API fees](https://docs.polymarket.us/fees)
 
-## Verification and operational status
-
-The verify command saves metadata, a book, a separately requested BBO, a second book and a comparison. A match requires both books to agree with the BBO on prices and at least one side to have positive size. Inspect the per-market reports. A fetch or processing error on any selected market fails the run. A run with zero matching books also fails. A moving quote can make a healthy feed inconclusive. This check does not validate fillability, all book levels or sequence continuity.
-
-On 2026-11-29, browser requests to the public book and BBO endpoints for tec-mls-winner-2026-11-07-vwh independently showed bid 0.3200, ask 0.3420, last trade 0.3070, shares traded 4916375.0000 and open interest 122285.0000. Top displayed size was 2.0000 contracts on each side. The book transactTime was 2026-11-29T21:38:08.536790272Z. The BBO lastPriceSample.ts was 2026-11-29T21:39:45.562656893Z. These were separate requests. This is a field-level check on one market. Local Node live verification stopped at DNS ENOTFOUND. Authenticated streaming and continuous production collection remain unverified. The first GitHub Actions run matched two markets and received HTTP 429 on three others. The public client now spaces requests, retries HTTP 429 and server errors, and honors Retry-After. Six offline tests cover precision, empty books, rejection, persistence, signing and rate-limit recovery. Successful CI runs attach a seven-day market-data-sample artifact containing the SQLite database and all four NDJSON exports. For the exact market list and comparison outcomes, open the public exchange smoke check in the run log.
-
-## Extension points
-
-The collector owns HTTP discovery, watchlist sampling and verification. The stream module owns signed subscriptions. The store module owns SQLite and research views. For another venue, implement a reader with its own venue identifier and raw schema, then extend the views with explicit unit conversions. Strategies, backtesting and paper execution can consume recorded observations without credentials. An outcome mapping across venues needs independently reviewed settlement provisions and side orientation.
-
-Official US references: [markets](https://docs.polymarket.us/api-reference/markets/get-markets), [market metadata](https://docs.polymarket.us/api-reference/markets/get-market-by-slug), [book](https://docs.polymarket.us/api-reference/markets/get-market-book), [BBO](https://docs.polymarket.us/api-reference/markets/get-market-bbo), [stream](https://docs.polymarket.us/api-reference/websocket/markets), [authentication](https://docs.polymarket.us/api-reference/authentication).
+Kalshi offers a binary bid book and an authenticated incremental stream. [Order book](https://docs.kalshi.com/api-reference/market/get-market-orderbook) · [Stream](https://docs.kalshi.com/websockets/orderbook-updates) · [Sampled series terms](https://assets.kalshi.com/contract_terms/BASKETBALLGAMEWIN.pdf) · [Fee schedule](https://kalshi.com/docs/kalshi-fee-schedule.pdf)

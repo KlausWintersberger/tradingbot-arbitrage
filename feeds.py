@@ -16,6 +16,7 @@ KA = "https://api.elections.kalshi.com/trade-api/v2"
 TEAMS = set("ATL BOS BKN CHA CHI CLE DAL DEN DET GSW HOU IND LAC LAL MEM MIA MIL MIN NOP NYK OKC ORL PHI PHX POR SAC SAS TOR UTA WAS".split())
 ALIASES = {"GS":"GSW","NO":"NOP","NY":"NYK","SA":"SAS","PHO":"PHX","UTAH":"UTA","WSH":"WAS","BRK":"BKN"}
 PM_FEE = "0.0695"  # Standard API taker schedule, reviewed 2026-11-29.
+PM_FEE_END = datetime(2027,1,1,tzinfo=timezone.utc).timestamp()*1000
 
 def team(code):
     code = str(code).upper()
@@ -102,11 +103,15 @@ def pm_discover(feed, now, horizon):
                 sides = m["marketSides"]
                 if len(sides)!=2 or {s.get("long") for s in sides}!={True, False} or any(s["team"]["league"]!="nba" or not s.get("tradable") for s in sides):
                     continue
-                yes, no = [team(s["team"]["abbreviation"]) for s in sorted(sides,key=lambda s:not s["long"])]
+                try:
+                    yes, no = [team(s["team"]["abbreviation"]) for s in sorted(sides,key=lambda s:not s["long"])]
+                except ValueError as exc:
+                    logging.warning("skipping %s: %s",m["slug"],exc)
+                    continue
                 terms = [m.get("description"), m.get("contractTermsUrl")]
                 result.append(dict(venue="PM", market=m["slug"], event=str(e["id"]), game=str(e.get("gameId","")),
                     yes=yes,no=no,start=start,status=m["status"],terms=terms,rule_hash=digest(terms),
-                    rate=PM_FEE,volume=None,raw=m))
+                    rate=PM_FEE if now<PM_FEE_END else None,volume=None,raw=m))
         if len(events)<10:
             break
         if all(e.get("startTime") and stamp(e["startTime"])>horizon for e in events):
@@ -136,7 +141,11 @@ def kalshi_discover(feed, now, horizon):
     for event, markets in groups.items():
         if len(markets)!=2 or not re.fullmatch(r"KXNBAGAME-\d{2}[A-Z]{3}\d{2}[A-Z]+", event):
             continue
-        legs = [team(m["ticker"].removeprefix(event+"-")) for m in markets]
+        try:
+            legs = [team(m["ticker"].removeprefix(event+"-")) for m in markets]
+        except ValueError as exc:
+            logging.warning("skipping %s: %s",event,exc)
+            continue
         if len(set(legs))!=2:
             continue
         milestones = feed.get("/milestones", related_event_ticker=event, limit=100)[0]["milestones"]
@@ -188,7 +197,7 @@ def snapshot(feed, m):
         yes, no = complement(levels(b["no_dollars"] or [])), complement(levels(b["yes_dollars"] or []))
         exchange, status, volume = None,m["status"],m["volume"]
     valid = (status in {"active","MARKET_STATE_OPEN"} and received < m["start"] and
-             (not exchange or -1000<=received-stamp(exchange)<=3000) and
+             (m["venue"]=="K" or (exchange is not None and -1000<=received-stamp(exchange)<=3000)) and
              0 <= received-sent <= 3000 and age<=2 and
              (not yes or not no or number(yes[0][0])+number(no[0][0])>=1))
     return dict(sent=sent,received=received,exchange=exchange,age=age,valid=valid,

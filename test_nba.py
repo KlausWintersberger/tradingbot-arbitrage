@@ -52,6 +52,19 @@ class ModelTests(unittest.TestCase):
         self.run_at(260)
         self.assertEqual(len(self.model.executions),1)
 
+    def test_later_receipt_with_old_exchange_time_cannot_fill(self):
+        old=dict(quotes(500),exchange="1970-01-01T00:00:00.150Z")
+        self.run_at(500,old,quotes(500))
+        self.model.expire(6000)
+        self.assertEqual((self.model.executions[0]["pm_qty"],self.model.executions[0]["k_qty"]),(0,10))
+
+    def test_reservation_reduces_affordable_quantity(self):
+        model=Paper("8.34",latency=100)
+        model.observe(self.ms,[quotes(100)]*2,101,[self.review])
+        entry=model.signals[0]
+        self.assertEqual((entry["available_qty"],entry["executable_qty"],entry["qty"]),(10,9,9))
+        self.assertIn(("PME","KE"),model.pending)
+
     def test_partial_and_changed_limit(self):
         self.run_at(500,quotes(500,size="2"),quotes(500,price=".43"))
         e=self.model.executions[0]
@@ -66,6 +79,23 @@ class ModelTests(unittest.TestCase):
         self.model.expire(6000)
         self.assertEqual(self.model.executions[0]["status"],"partial")
         self.assertGreater(self.model.metrics()["locked"],0)
+        self.model.mark(6000,{})
+        self.assertGreater(self.model.metrics()["max_marked_drawdown"],0)
+
+    def test_live_follow_and_batch_replay_agree(self):
+        db=connect(":memory:")
+        live=Paper(latency=100)
+        last=-1
+        for t in (100,200,500,700):
+            with db:
+                for m in self.ms:
+                    save(db,t,m,quotes(t))
+            last=replay(db,[live],[self.review],last)
+        offline=Paper(latency=100)
+        replay(db,[offline],[self.review])
+        self.assertEqual(live.metrics(),offline.metrics())
+        self.assertEqual(live.executions,offline.executions)
+        db.close()
 
     def test_both_legs_failed(self):
         self.model.expire(5000)
@@ -136,6 +166,7 @@ class ModelTests(unittest.TestCase):
                     for _ in range(2):
                         save(db,t,m,quotes(t))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM books").fetchone()[0],4)
+            db.commit()
             rp=Path(d)/"review.json"
             rp.write_text(json.dumps([self.review]))
             export(db,Namespace(out=d,reviews=str(rp),capital="100",latency=100,quantity=10,grid=True))
@@ -146,6 +177,31 @@ class ModelTests(unittest.TestCase):
             db.close()
 
 class FeedTests(unittest.TestCase):
+    def test_stream_sequence_and_level_removal(self):
+        from streamfeed import KalshiBook
+        book=KalshiBook()
+        frame={"type":"orderbook_snapshot","sid":3,"seq":2,"msg":{"market_ticker":"K1",
+                 "yes_dollars_fp":[[".38","5"]],"no_dollars_fp":[[".55","2"]]}}
+        self.assertEqual(book.update(frame)[1],[["0.45","2"]])
+        delta={"type":"orderbook_delta","sid":3,"seq":3,"msg":{"market_ticker":"K1","side":"no",
+               "price_dollars":".55","delta_fp":"-2","ts":"2026-11-29T00:00:00Z"}}
+        self.assertEqual(book.update(delta)[1],[])
+        with self.assertRaisesRegex(ValueError,"sequence gap"):
+            book.update(dict(delta,seq=5))
+
+    def test_stream_gap_clears_opposing_quote(self):
+        from feeds import packed
+        from streamfeed import stream_tape
+        db=connect(":memory:")
+        for v,t in [("PM",100),("K",200)]:
+            m=market(v)
+            save(db,t,m,quotes(t))
+            db.execute("INSERT INTO stream_events(venue,ref,received,body) VALUES(?,?,?,?)",(v,digest(m),t+1,packed(quotes(t))))
+        db.execute("INSERT INTO stream_events(venue,received) VALUES('PM',300)")
+        db.execute("INSERT INTO stream_events(venue,ref,received,body) VALUES('K',?,?,?)",(digest(market("K")),401,packed(quotes(400))))
+        self.assertEqual([len(rows) for _,rows in stream_tape(db)],[1,2,1])
+        db.close()
+
     def test_decimal_depth_validation(self):
         self.assertEqual(complement([[".69","1.25"]]),[["0.31","1.25"]])
         for bad in [[["nan","1"]],[[".5","0"]],[[".3","5"],[".30","5"]]]:

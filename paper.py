@@ -1,7 +1,7 @@
 """Deterministic, chronological two-leg execution model. No network code."""
 from decimal import Decimal as D, ROUND_CEILING, ROUND_HALF_EVEN
 from itertools import product
-from feeds import number
+from feeds import number, stamp
 
 CENT = D(".01")
 VENUES = ("PM","K")
@@ -72,6 +72,9 @@ class Paper:
         self.episodes, self.pending, self.used, self.positions = {},{},set(),{}
         self.signals,self.executions = [],[]
         self.realized=self.peak=self.drawdown=self.failure_loss=D(0)
+        self.equity_peak=self.capital
+        self.marked_drawdown=D(0)
+        self.latest={}
 
     def quotes(self,ms,books,sides,payoffs):
         asks = [b[s] for b,s in zip(books,sides)]
@@ -83,6 +86,7 @@ class Paper:
         rates = [number(m["rate"]) if m["rate"] is not None else None for m in ms]
         known = None not in rates
         best = None
+        executable_qty = 0
         for qty in range(1,self.max_qty+1):
             walks = [sweep(book,qty) for book in asks]
             if any(n!=qty for n,_,_ in walks):
@@ -104,10 +108,17 @@ class Paper:
                          gross=gross,normal_net=gross-sum(fees) if known else None,net=net,
                          roi=net/(total+sum(fees)) if known else None,payout=payout,
                          limits=[w[2][-1][0] for w in walks],rates=rates,top_sum=top_sum)
+            if known and any(self.reserve(offer,i)>self.cash[i] for i in range(2)):
+                break
+            if net is not None and net>0 and payoffs:
+                executable_qty=qty
             # Select the quantity with the largest worst-case dollar gain.
             if best is None or (net is not None and net>best["net"]):
                 best=offer
-        return best or dict(qty=0,top_sum=top_sum,net=None)
+        result=best or dict(qty=0,top_sum=top_sum,net=None)
+        result["available_qty"]=min(sum(number(q) for _,q in book) for book in asks)
+        result["executable_qty"]=executable_qty
+        return result
 
     def observe(self,ms,books,now,reviews):
         a,b=ms
@@ -121,16 +132,21 @@ class Paper:
             sides=(pm_side,k_side)
             key=pair+sides
             offer=None
-            if all(fresh(book,now) for book in books) and now<min(m["start"] for m in ms):
+            sampled=all(book and 0<=now-book["received"]<=MAX_AGE for book in books)
+            trusted=all(fresh(book,now) for book in books)
+            if sampled and now<min(m["start"] for m in ms):
                 offer=self.quotes(ms,books,sides,scenarios)
             if not offer:
                 self.episodes.pop(key,None)
                 continue
-            eligible = reason=="reviewed" and offer["net"] is not None and offer["net"]>0
+            eligible = trusted and reason=="reviewed" and offer["net"] is not None and offer["net"]>0
+            if not eligible:
+                offer["executable_qty"]=0
+            detail=reason if trusted else reason+"; stale or invalid book"
             previous=self.episodes.get(key)
-            if previous is None or now-previous["last_ms"]>MAX_AGE or previous["eligible"]!=eligible:
+            if previous is None or now-previous["last_ms"]>MAX_AGE or previous["eligible"]!=eligible or previous["reason"]!=detail:
                 entry=dict(pm=pair[0],kalshi=pair[1],pm_side=pm_side,k_side=k_side,first_ms=now,
-                           last_ms=now,eligible=eligible,reason=reason,**offer)
+                           last_ms=now,eligible=eligible,reason=detail,**offer)
                 self.episodes[key]=entry
                 self.signals.append(entry)
             else:
@@ -160,6 +176,8 @@ class Paper:
                 continue
             if p["decision"]>=book["sent"] or not p["due"]<=book["sent"]<=book["received"]<p["deadline"]:
                 continue
+            if book.get("exchange") and stamp(book["exchange"])<p["due"]:
+                continue
             n,cost,fills=sweep(book[p["sides"][i]],p["qty"],p["limits"][i])
             p["legs"][i]=(n,cost,fee(VENUES[i],fills,p["rates"][i],self.stress),book["received"])
         if None not in p["legs"] or now>=p["deadline"]:
@@ -169,6 +187,29 @@ class Paper:
         for game,p in list(self.pending.items()):
             if now>=p["deadline"]:
                 self.finish(game,now)
+
+    def mark(self,now,updated):
+        """Conservative liquidation value of recorded fills at available bid depth."""
+        self.latest.update(updated)
+        value=sum(self.cash)
+        def proceeds(venue,market,side,qty,rate):
+            book=self.latest.get((venue,market))
+            if not qty or not fresh(book,now):
+                return D(0)
+            opposite="no" if side=="yes" else "yes"
+            filled,opposite_cost,walk=sweep(book[opposite],qty)
+            sell_fee=fee(venue,[(1-p,q) for p,q in walk],rate,self.stress)
+            return max(D(0),filled-opposite_cost-sell_fee)
+        for p in self.pending.values():
+            value+=sum(p["reserve"])
+            for i,leg in enumerate(p["legs"]):
+                if leg:
+                    value+=proceeds(VENUES[i],p["pair"][i],p["sides"][i],leg[0],p["rates"][i])-leg[1]-leg[2]
+        for pair,r in self.positions.items():
+            for i,prefix in enumerate(("pm","k")):
+                value+=proceeds(VENUES[i],pair[i],r[prefix+"_side"],r[prefix+"_qty"],r[prefix+"_rate"])
+        self.equity_peak=max(self.equity_peak,value)
+        self.marked_drawdown=max(self.marked_drawdown,self.equity_peak-value)
 
     def finish(self,game,now):
         p=self.pending.pop(game)
@@ -181,6 +222,7 @@ class Paper:
                  pm_side=p["sides"][0],k_side=p["sides"][1],requested=p["qty"],pm_qty=n1,k_qty=n2,
                  pm_cost=legs[0][1],k_cost=legs[1][1],pm_fee=legs[0][2],k_fee=legs[1][2],
                  pm_fill_ms=legs[0][3],k_fill_ms=legs[1][3],unhedged=abs(n1-n2),status=status,
+                 pm_rate=p["rates"][0],k_rate=p["rates"][1],
                  settled_ms=None,holding_ms=None,pnl=None)
         self.executions.append(row)
         if n1+n2:
@@ -196,7 +238,8 @@ class Paper:
         gains=[proceeds[0]*row["pm_qty"],proceeds[1]*row["k_qty"]]
         self.cash=[c+g for c,g in zip(self.cash,gains)]
         pnl=sum(gains)-sum(row[k] for k in ("pm_cost","k_cost","pm_fee","k_fee"))
-        row.update(settled_ms=now,holding_ms=now-min(t for t in (row["pm_fill_ms"],row["k_fill_ms"]) if t is not None),pnl=pnl)
+        filled_times=[row[p+"_fill_ms"] for p in ("pm","k") if row[p+"_qty"]>0]
+        row.update(settled_ms=now,holding_ms=now-min(filled_times),pnl=pnl)
         self.realized+=pnl
         self.peak=max(self.realized,self.peak)
         self.drawdown=max(self.drawdown,self.peak-self.realized)
@@ -214,6 +257,6 @@ class Paper:
             success_rate=D(full)/len(self.executions) if self.executions else None,
             settled=len(settled),open_positions=len(self.positions),locked=self.capital+self.realized-sum(self.cash),
             realized_pnl=self.realized,return_on_capital=self.realized/self.capital,
-            max_realized_drawdown=self.drawdown,failure_losses=self.failure_loss,
+            max_realized_drawdown=self.drawdown,max_marked_drawdown=self.marked_drawdown,failure_losses=self.failure_loss,
             average_duration_ms=sum(r["last_ms"]-r["first_ms"] for r in self.signals)/len(self.signals) if self.signals else None,
             average_margin=sum(margins)/len(margins) if margins else None)
