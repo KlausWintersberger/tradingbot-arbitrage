@@ -16,7 +16,11 @@ KA = "https://api.elections.kalshi.com/trade-api/v2"
 TEAMS = set("ATL BOS BKN CHA CHI CLE DAL DEN DET GSW HOU IND LAC LAL MEM MIA MIL MIN NOP NYK OKC ORL PHI PHX POR SAC SAS TOR UTA WAS".split())
 ALIASES = {"GS":"GSW","NO":"NOP","NY":"NYK","SA":"SAS","PHO":"PHX","UTAH":"UTA","WSH":"WAS","BRK":"BKN"}
 PM_FEE = "0.0695"  # Standard API taker schedule, reviewed 2026-11-29.
-PM_FEE_END = datetime(2027,1,1,tzinfo=timezone.utc).timestamp()*1000
+PM_FEE_START = datetime(2026,11,21,5,1,tzinfo=timezone.utc).timestamp()*1000
+PM_FEE_END = datetime(2027,1,1,5,tzinfo=timezone.utc).timestamp()*1000
+
+def pm_api_fee(at):
+    return PM_FEE if PM_FEE_START<=at<PM_FEE_END else None
 
 def team(code):
     code = str(code).upper()
@@ -118,7 +122,7 @@ def pm_discover(feed, now, horizon):
                 terms = [m.get("description"), m.get("contractTermsUrl")]
                 result.append(dict(venue="PM", market=m["slug"], event=str(e["id"]), game=str(e.get("gameId","")),
                     yes=yes,no=no,start=start,status=m["status"],terms=terms,rule_hash=digest(terms),
-                    rate=PM_FEE if now<PM_FEE_END else None,volume=None,raw=m))
+                    rate=pm_api_fee(now),volume=None,raw=m))
         if len(events)<10:
             break
         if all(e.get("startTime") and stamp(e["startTime"])>horizon for e in events):

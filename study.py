@@ -5,7 +5,7 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
-from feeds import digest, number, stamp
+from feeds import PM_FEE, digest, number, pm_api_fee, stamp
 from nba import connect, current_groups, export_csv, pairs, tape
 from paper import MAX_AGE, fee, fresh, match, sweep
 from streamfeed import stream_tape
@@ -103,7 +103,7 @@ def study(db,out,transport="rest",reviews=()):
                         fee(m["venue"],w[2],number(m["rate"]),Decimal(1)) for m,w in zip((pm,k),walks))
                     if fees is not None:
                         rebate=None
-                        if stamp("2026-11-21T05:01:00Z")<=now<stamp("2027-01-01T05:00:00Z") and number(pm["rate"])==Decimal(".0695"):
+                        if pm_api_fee(now) is not None and number(pm["rate"])==number(PM_FEE):
                             rebate=Decimal(".70")*fee("PM",walks[0][2],number(pm["rate"]),Decimal(1))
                         risk_key=(pm["market"],k["market"],s)
                         outlay=cost+fees

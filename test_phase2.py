@@ -6,7 +6,8 @@ from decimal import Decimal as D
 from pathlib import Path
 from unittest.mock import patch
 
-from feeds import kalshi_rate
+from compare_feeds import compare
+from feeds import digest, kalshi_rate, packed, pm_api_fee, stamp
 from nba import connect, persist_batch, replay, save, tape
 from paper import CASES, Paper, fresh, match
 from streamfeed import KalshiBook
@@ -30,6 +31,29 @@ class Phase2(unittest.TestCase):
         self.assertEqual(D(kalshi_rate(series,{"fee_multiplier_override":"1.5"})),D(".105"))
         self.assertIsNone(kalshi_rate(series,{"fee_type_override":"flat"}))
         self.assertIsNone(kalshi_rate(series,None))
+
+    def test_published_pm_fee_window_uses_eastern_midnight(self):
+        start=stamp("2026-11-21T05:01:00Z")
+        end=stamp("2027-01-01T05:00:00Z")
+        self.assertEqual([pm_api_fee(t) for t in (start-1,start,end-1,end)],[None,"0.0695","0.0695",None])
+
+    def test_transport_comparison_excludes_future_frames_boundaries_and_inflight(self):
+        db=connect(":memory:")
+        self.addCleanup(db.close)
+        for t in (100,200,300,400,500,5000):
+            save(db,t,self.pm,quotes(t))
+        for t,source,price,size in ((150,True,".4","10.0"),(301,True,".4","9"),(350,False,"0","0"),
+                                    (450,True,".40","8")):
+            b=dict(quotes(t,price,size),received=t,exchange="1970-01-01T00:00:00.150Z")
+            db.execute("INSERT INTO stream_events(venue,ref,received,body) VALUES(?,?,?,?)",
+                       ("PM",digest(self.pm) if source else None,t,packed(b) if source else None))
+        rows=list(compare(db))
+        self.assertEqual([r["comparison"] for r in rows],
+                         ["no stream coverage","comparable","frame during request or same millisecond",
+                          "no stream coverage","comparable","stale or unverified stream"])
+        self.assertTrue(rows[1]["full_depth_agrees"])
+        self.assertTrue(rows[4]["best_prices_agree"])
+        self.assertFalse(rows[4]["full_depth_agrees"])
 
     def test_product_terms_still_rejected_if_listing_omits_clause(self):
         pm=dict(self.pm,terms=["overtime included","https://www.polymarketexchange.com/files/product-terms/AEC.pdf"])
