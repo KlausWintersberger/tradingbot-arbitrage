@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS books (
  sent INTEGER NOT NULL, received INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE(cycle,ref));
 CREATE INDEX IF NOT EXISTS replay ON books(cycle,received,id);
 CREATE TABLE IF NOT EXISTS issues (ms INTEGER, stage TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS batches(cycle INTEGER PRIMARY KEY, sweep INTEGER,
+ ready INTEGER, write_ms REAL, cpu_pct REAL, rss_mib REAL);
+CREATE TABLE IF NOT EXISTS probes(cycle INTEGER PRIMARY KEY REFERENCES batches(cycle),
+ evaluated INTEGER, compute_ms REAL, request_to_decision_ms REAL, receipt_to_decision_ms REAL);
+CREATE TABLE IF NOT EXISTS watchlist(venue TEXT, market TEXT, ref TEXT REFERENCES instruments(key),
+ expires INTEGER, PRIMARY KEY(venue,market));
 CREATE TABLE IF NOT EXISTS stream_events(id INTEGER PRIMARY KEY, venue TEXT NOT NULL,
  ref TEXT REFERENCES instruments(key), received INTEGER NOT NULL, body TEXT, dedupe TEXT UNIQUE);
 CREATE INDEX IF NOT EXISTS stream_time ON stream_events(received);
@@ -53,6 +59,10 @@ def current_groups(markets):
         groups.setdefault(k,[]).append(m)
     return groups
 
+def ambiguous_group(group):
+    return (sum(m["venue"]=="PM" for m in group)>1 or
+            any(len({m["event"] for m in group if m["venue"]==v})>1 for v in ("PM","K")))
+
 def pairs(markets):
     for group in current_groups(markets).values():
         pm=[m for m in group if m["venue"]=="PM"]
@@ -62,6 +72,11 @@ def pairs(markets):
                 yield pm[0],k
 
 def collect(db,args):
+    from telemetry import Resources
+    resources=Resources()
+    high=db.execute("SELECT COALESCE(max(cycle),0) FROM books").fetchone()[0]
+    with db:
+        db.execute("UPDATE batches SET ready=? WHERE ready IS NULL",(clock(),))
     feeds=[PublicFeed(PM),PublicFeed(KA)]
     discover=[pm_discover,kalshi_discover]
     universe=[[],[]]
@@ -87,18 +102,28 @@ def collect(db,args):
             selected=sorted(grouped,key=lambda k:(k[1],k[0]))[:args.games]
             cycle=clock()
             counts={"PM":0,"K":0}
-            captured=[]
+            observed=[]
+            with db:
+                db.execute("DELETE FROM watchlist")
+                for key in selected:
+                    group=grouped[key]
+                    ambiguous=ambiguous_group(group)
+                    for m in group:
+                        definition=dict(m,ambiguous=ambiguous)
+                        ref=digest(definition)
+                        db.execute("INSERT OR IGNORE INTO instruments VALUES(?,?,?,?)",(ref,m["venue"],m["market"],packed(definition)))
+                        db.execute("INSERT OR REPLACE INTO watchlist VALUES(?,?,?,?)",(m["venue"],m["market"],ref,min(m["start"],clock()+45000)))
             for key in selected:
                 group=grouped[key]
-                ambiguous=any(len({m["event"] for m in group if m["venue"]==v})>1 for v in ("PM","K"))
-                ambiguous |= sum(m["venue"]=="PM" for m in group)>1
+                captured=[]
+                ambiguous=ambiguous_group(group)
                 def pull(venue,feed):
                     result=[]
                     for m in group:
                         if m["venue"]==venue and clock()<m["start"]:
                             try:
                                 book=snapshot(feed,m)
-                                if args.verify and n==0:
+                                if args.verify and n % getattr(args,"verify_every",10)==0:
                                     try:
                                         book["quote_check"]=compare_quote(feed,m,book)
                                     except (OSError,KeyError,ValueError,TypeError,ArithmeticError) as exc:
@@ -116,11 +141,12 @@ def collect(db,args):
                         else:
                             captured.append((dict(m,ambiguous=ambiguous),b))
                             counts[m["venue"]]+=1
-            with db:
-                for m,b in captured:
-                    save(db,cycle,m,b)
+                if captured:
+                    high=max(high+1,clock())
+                    persist_batch(db,high,cycle,captured,resources)
+                    observed.extend(m for m,b in captured)
             logging.info("cycle=%s books=%s matched_contract_pairs=%s",cycle,counts,len(list(pairs(eligible))))
-            if args.require_both and (min(counts.values())==0 or not list(pairs([m for m,b in captured]))):
+            if args.require_both and (min(counts.values())==0 or not list(pairs(observed))):
                 raise RuntimeError("live smoke test lacks two venues and a matched pregame fixture")
             n+=1
             if not args.cycles or n<args.cycles:
@@ -133,10 +159,38 @@ def export_csv(path,columns,rows):
         for row in rows:
             writer.writerow({k:packed(v) if isinstance(v,(list,dict)) else v for k,v in row.items()})
 
+def persist_batch(db,cycle,sweep,rows,resources):
+    start=time.perf_counter_ns()
+    with db:
+        db.execute("INSERT INTO batches(cycle,sweep) VALUES(?,?)",(cycle,sweep))
+        for m,b in rows:
+            save(db,cycle,m,b)
+    elapsed=(time.perf_counter_ns()-start)/1e6
+    cpu,rss=resources.sample()
+    with db:
+        db.execute("UPDATE batches SET ready=?,write_ms=?,cpu_pct=?,rss_mib=? WHERE cycle=?",
+                   (clock(),elapsed,cpu,rss,cycle))
+    # Time a stateless production evaluation after persistence. This probe never
+    # shares a portfolio with replay and never contributes to opportunity counts.
+    books={(m["venue"],m["market"]):b for m,b in rows}
+    model=Paper()
+    start=time.perf_counter_ns()
+    candidates=list(pairs([m for m,b in rows]))
+    for a,b in candidates:
+        model.observe((a,b),(books["PM",a["market"]],books["K",b["market"]]),clock(),[])
+    compute=(time.perf_counter_ns()-start)/1e6
+    done=clock()
+    if candidates:
+        with db:
+            db.execute("INSERT INTO probes VALUES(?,?,?,?,?)",(cycle,len(candidates),compute,
+                       done-min(b["sent"] for _,b in rows),done-max(b["received"] for _,b in rows)))
+
 def tape(db,after=-1):
-    for cycle, rows in groupby(db.execute("""SELECT cycle,definition,body FROM books
-        JOIN instruments ON key=ref WHERE cycle>? ORDER BY cycle,received,id""",(after,)),lambda r:r[0]):
-        yield cycle,[(json.loads(m),json.loads(b)) for _,m,b in rows]
+    sql="""SELECT b.cycle,definition,body,t.ready FROM books b JOIN instruments ON key=ref
+        LEFT JOIN batches t ON t.cycle=b.cycle WHERE b.cycle>? AND (t.cycle IS NULL OR t.ready IS NOT NULL)
+        ORDER BY b.cycle,received,id"""
+    for cycle,rows in groupby(db.execute(sql,(after,)),lambda r:r[0]):
+        yield cycle,[(json.loads(m),dict(json.loads(b),released=ready)) for _,m,b,ready in rows]
 
 SIGNAL="pm kalshi pm_side k_side first_ms last_ms eligible reason qty available_qty executable_qty top_sum cost fees slippage gross normal_net net roi payout limits rates".split()
 FILLS="pm kalshi pm_side k_side decision_ms observed_ms requested pm_qty k_qty pm_cost k_cost pm_fee k_fee pm_fill_ms k_fill_ms unhedged status settled_ms holding_ms pnl".split()
@@ -149,13 +203,15 @@ def replay(db,models,reviews,after=-1,source=None):
             continue
         books={(m["venue"],m["market"]):b for m,b in rows}
         markets=[m for m,_ in rows]
-        end=max(b["received"] for _,b in rows)
+        end=max(max(b["received"],b.get("released") or 0,(b.get("quote_check") or {}).get("received",0)) for _,b in rows)
         ordered=[]
         for a,b in pairs(markets):
             quotes=[books[(m["venue"],m["market"])] for m in (a,b)]
             now=max(q["received"] for q in quotes)
             if any(q.get("stream") for q in quotes) and now<end:
                 continue
+            if not any(q.get("stream") for q in quotes):
+                now=end
             ordered.append((now,a,b,quotes))
         for now,a,b,quotes in sorted(ordered,key=lambda item:item[0]):
             while settlement and settlement[2]<=now:
@@ -180,7 +236,7 @@ def export(db,args):
     root=Path(args.out)
     root.mkdir(exist_ok=True,parents=True)
     reviews=json.loads(Path(args.reviews).read_text(encoding="utf-8")) if args.reviews else []
-    models=[Paper(cap,lat,fee,args.quantity) for cap,lat,fee in (
+    models=[Paper(cap,lat,fee,args.quantity,getattr(args,"depth_factor","1"),getattr(args,"drop_leg","none")) for cap,lat,fee in (
         product([args.capital,number(args.capital)*2],[args.latency,args.latency+1000],["1","1.5"])
         if args.grid else [(args.capital,args.latency,"1")])]
     db.execute("BEGIN")  # All exports and scenarios use exactly one SQLite read snapshot.
@@ -197,7 +253,7 @@ def export(db,args):
     def snapshots():
         for i,cycle,ref,raw in db.execute(select):
             yield dict(id=i,cycle=cycle,ref=ref,**json.loads(raw))
-    export_csv(root/"books.csv","id cycle ref sent received exchange age valid status volume quote_check raw".split(),snapshots())
+    export_csv(root/"books.csv","id cycle ref sent received exchange age valid status volume quote_check raw http".split(),snapshots())
     def depth():
         for b in snapshots():
             for side in ("yes","no"):
@@ -239,6 +295,7 @@ def main():
     c.add_argument("--hours",type=int,default=48)
     c.add_argument("--require-both",action="store_true")
     c.add_argument("--verify",action="store_true",help="cross-check first sweep against independent public quote endpoints")
+    c.add_argument("--verify-every",type=int,default=10,help="repeat quote verification every N sweeps")
     a=sub.add_parser("analyze")
     a.add_argument("--out",default="exports")
     a.add_argument("--reviews")
@@ -246,6 +303,8 @@ def main():
     a.add_argument("--latency",type=int,default=500)
     a.add_argument("--quantity",type=int,default=10)
     a.add_argument("--grid",action="store_true")
+    a.add_argument("--depth-factor",default="1",help="fraction of each displayed level available on arrival")
+    a.add_argument("--drop-leg",choices=("none","PM","K","both"),default="none",help="simulate a venue refusing every order")
     a.add_argument("--transport",choices=("rest","stream"),default="rest")
     sub.add_parser("status")
     sub.add_parser("stream",help="record authenticated market data for the active REST watchlist")
@@ -262,7 +321,7 @@ def main():
     logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s",level=logging.INFO)
     with closing(connect(args.db)) as db:
         if args.cmd=="collect":
-            if args.interval<0 or args.cycles<0 or min(args.games,args.hours)<1:
+            if args.interval<0 or args.cycles<0 or min(args.games,args.hours,args.verify_every)<1:
                 cli.error("invalid collection limits")
             collect(db,args)
         elif args.cmd=="analyze":

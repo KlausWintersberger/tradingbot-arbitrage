@@ -66,7 +66,10 @@ class PublicFeed:
                     self.last_http = {k:response.headers.get(k) for k in ("Date","Age","Cache-Control","X-Cache","CF-Cache-Status","Last-Modified","ETag")}
                     self.last_http["rtt_ms"] = (time.perf_counter_ns()-timer)/1e6
                     self.last_http["retries"] = attempt
-                return json.loads(body, parse_float=str), start, received, age
+                timer=time.perf_counter_ns()
+                payload=json.loads(body, parse_float=str)
+                self.last_http["decode_ms"]=(time.perf_counter_ns()-timer)/1e6
+                return payload, start, received, age
             except (OSError, URLError) as err:
                 delay = 2**attempt
                 if isinstance(err, HTTPError):
@@ -198,6 +201,7 @@ def snapshot(feed, m):
     key = quote(m["market"], safe="")
     if m["venue"]=="PM":
         raw, sent, received, age = feed.get("/v1/markets/"+key+"/book")
+        timer=time.perf_counter_ns()
         b = raw["marketData"]
         if b["marketSlug"]!=m["market"]:
             raise ValueError("wrong Polymarket book")
@@ -205,21 +209,23 @@ def snapshot(feed, m):
             return levels((x["px"]["value"],x["qty"]) for x in rows)
         if any(x["px"].get("currency")!="USD" for x in b.get("bids",[])+b.get("offers",[])):
             raise ValueError("unexpected book currency")
-        yes, no = side(b.get("offers",[])), complement(side(b.get("bids",[])))
+        yes, no = side(b.get("offers",[])), complement((x["px"]["value"],x["qty"]) for x in b.get("bids",[]))
         exchange = b.get("transactTime")
         status = b.get("state")
         volume = b.get("stats",{}).get("sharesTraded")
     else:
         raw,sent,received,age = feed.get("/markets/"+key+"/orderbook",depth=0)
+        timer=time.perf_counter_ns()
         b = raw["orderbook_fp"]
-        yes, no = complement(levels(b["no_dollars"] or [])), complement(levels(b["yes_dollars"] or []))
+        yes, no = complement(b["no_dollars"] or []), complement(b["yes_dollars"] or [])
         exchange, status, volume = None,m["status"],m["volume"]
     valid = (status in {"active","MARKET_STATE_OPEN"} and received < m["start"] and
              (m["venue"]=="K" or (exchange is not None and -1000<=received-stamp(exchange)<=3000)) and
              0 <= received-sent <= 3000 and age<=2 and
              (not yes or not no or number(yes[0][0])+number(no[0][0])>=1))
     return dict(sent=sent,received=received,exchange=exchange,age=age,valid=valid,
-                yes=yes,no=no,status=status,volume=volume,raw=raw,http=getattr(feed,"last_http",{}))
+                yes=yes,no=no,status=status,volume=volume,raw=raw,http=getattr(feed,"last_http",{}),
+                processing_ms=(time.perf_counter_ns()-timer)/1e6)
 
 def compare_quote(feed,m,book):
     key=quote(m["market"],safe="")

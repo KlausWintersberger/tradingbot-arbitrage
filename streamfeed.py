@@ -66,8 +66,8 @@ class KalshiBook:
             else:
                 side.pop(price,None)
         b=self.books[key]
-        ts=msg.get("ts") or (datetime.fromtimestamp(frame["sending_ts_ms"]/1000,timezone.utc).isoformat()
-                             if frame.get("sending_ts_ms") else None)
+        ts=(datetime.fromtimestamp(msg["ts_ms"]/1000,timezone.utc).isoformat()
+            if msg.get("ts_ms") is not None else msg.get("ts"))
         return key,complement(b["no"].items()),complement(b["yes"].items()),ts,"active",None
 
 def pm_update(frame):
@@ -85,10 +85,10 @@ def pm_update(frame):
 
 def active(db,venue,now):
     # Only subscribe to the latest complete REST watchlist; discard stale metadata.
-    query="""SELECT key,definition FROM books JOIN instruments ON key=ref
-        WHERE venue=? AND cycle=(SELECT max(cycle) FROM books) AND received>?"""
+    query="""SELECT key,definition FROM watchlist w JOIN instruments ON key=ref
+        WHERE w.venue=? AND expires>?"""
     result={}
-    for ref,raw in db.execute(query,(venue,now-45000)):
+    for ref,raw in db.execute(query,(venue,now)):
         m=json.loads(raw)
         if m["start"]>now:
             result[m["market"]]=(ref,m)
@@ -135,7 +135,7 @@ async def record_stream(db,venue,headers,connect):
                         continue
                     key,yes,no,ts,status,volume=row
                     ref,m=current[key]
-                    valid=(status in {"active","MARKET_STATE_OPEN"} and ts is not None and -1000<=received-stamp(ts)<=3000
+                    valid=(received<m["start"] and status in {"active","MARKET_STATE_OPEN"} and ts is not None and -1000<=received-stamp(ts)<=3000
                            and (not yes or not no or number(yes[0][0])+number(no[0][0])>=1))
                     b=dict(sent=received,received=received,exchange=ts,age=None,valid=valid,yes=yes,no=no,stream=True,
                            status=status,volume=volume if volume is not None else m["volume"],raw=frame)
@@ -145,11 +145,15 @@ async def record_stream(db,venue,headers,connect):
                     delay=1
         except (OSError,ValueError,KeyError,ArithmeticError,TimeoutError) as exc:
             logging.warning("%s stream interruption: %s",venue,type(exc).__name__)
+            with db:
+                db.execute("INSERT INTO issues VALUES(?,?,?)",(clock(),venue+" stream",type(exc).__name__))
         except Exception as exc:
             # A WebSocket handshake/close error is retryable; disk failure is fatal.
             if isinstance(exc,sqlite3.Error):
                 raise
             logging.warning("%s socket closed: %s",venue,type(exc).__name__)
+            with db:
+                db.execute("INSERT INTO issues VALUES(?,?,?)",(clock(),venue+" stream",type(exc).__name__))
         finally:
             with db:
                 db.execute("INSERT INTO stream_events(venue,received) VALUES(?,?)",(venue,clock()))

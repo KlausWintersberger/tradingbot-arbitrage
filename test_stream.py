@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from feeds import clock
+from feeds import clock, digest
 from nba import connect, save
 from streamfeed import URL, record_stream, signing, stream_tape
 from test_nba import market, quotes
@@ -44,6 +44,7 @@ class SocketIntegration(unittest.IsolatedAsyncioTestCase):
             for venue in ("PM","K"):
                 m = dict(market(venue), start=instant+60000)
                 save(db,instant,m,quotes(instant))
+                db.execute("INSERT INTO watchlist VALUES(?,?,?,?)",(venue,m["market"],digest(m),m["start"]))
             db.commit()
 
             async def handler(ws):

@@ -1,6 +1,7 @@
 """Deterministic, chronological two-leg execution model. No network code."""
 from decimal import Decimal as D, ROUND_CEILING, ROUND_HALF_EVEN
 from itertools import product
+from urllib.parse import urlsplit
 from feeds import number, stamp
 
 CENT = D(".01")
@@ -16,6 +17,9 @@ def match(a,b,reviews,now):
     terms = " ".join(str(x).lower() for m in (a,b) for x in m["terms"] if x)
     if "fair price" in terms or "fair market price" in terms:
         return "independent fair-price settlement", None
+    templates={urlsplit(str(m["terms"][-1])).path.lower().rstrip("/") for m in (a,b) if m["terms"]}
+    if templates & {"/files/product-terms/aec.pdf","/contract_terms/basketballgamewin.pdf"}:
+        return "reviewed product permits discretionary settlement", None
     if not all(all(m["terms"]) for m in (a,b)):
         return "missing settlement terms", None
     candidates = [r for r in reviews if r.get("markets")==[a["market"],b["market"]]
@@ -61,20 +65,30 @@ def fee(venue,fills,rate,stress):
     return total
 
 def fresh(book,now):
-    return book and book["valid"] and 0 <= now-book["received"]<=MAX_AGE
+    if not book or not book["valid"] or not 0<=now-book["received"]<=MAX_AGE:
+        return False
+    if "orderbook_fp" in book.get("raw",{}) and not book.get("exchange"):
+        return False
+    return not book.get("exchange") or -1000<=now-stamp(book["exchange"])<=MAX_AGE
 
 class Paper:
-    def __init__(self,capital="100",latency=500,stress="1",max_qty=10):
+    def __init__(self,capital="100",latency=500,stress="1",max_qty=10,depth_factor="1",drop_leg="none"):
         self.capital,self.latency,self.stress,self.max_qty = number(capital),int(latency),number(stress),int(max_qty)
         if self.capital<=0 or self.latency<0 or self.stress<=0 or not 1<=self.max_qty<=1000:
             raise ValueError("invalid scenario")
         self.cash = [self.capital/2,self.capital/2]
+        self.depth_factor=number(depth_factor)
+        self.drop_leg=drop_leg
+        if not 0<=self.depth_factor<=1 or drop_leg not in {"none","PM","K","both"}:
+            raise ValueError("invalid arrival stress")
         self.episodes, self.pending, self.used, self.positions = {},{},set(),{}
         self.signals,self.executions = [],[]
         self.realized=self.peak=self.drawdown=self.failure_loss=D(0)
         self.equity_peak=self.capital
         self.marked_drawdown=D(0)
         self.latest={}
+        self.peak_locked=D(0)
+        self.peak_open_cost=D(0)
 
     def quotes(self,ms,books,sides,payoffs):
         asks = [b[s] for b,s in zip(books,sides)]
@@ -172,13 +186,19 @@ class Paper:
     def fill(self,game,books,now):
         p=self.pending[game]
         for i,book in enumerate(books):
-            if p["legs"][i] is not None or not fresh(book,now):
+            if p["legs"][i] is not None or not book:
                 continue
             if p["decision"]>=book["sent"] or not p["due"]<=book["sent"]<=book["received"]<p["deadline"]:
                 continue
-            if book.get("exchange") and stamp(book["exchange"])<p["due"]:
+            if not fresh(book,now) or (book.get("exchange") and stamp(book["exchange"])<p["due"]):
+                p["legs"][i]=(D(0),D(0),D(0),book["received"])
                 continue
-            n,cost,fills=sweep(book[p["sides"][i]],p["qty"],p["limits"][i])
+            depth=book[p["sides"][i]]
+            if self.drop_leg in {VENUES[i],"both"}:
+                depth=[]
+            elif self.depth_factor!=1:
+                depth=[(px,number(size)*self.depth_factor) for px,size in depth]
+            n,cost,fills=sweep(depth,p["qty"],p["limits"][i])
             p["legs"][i]=(n,cost,fee(VENUES[i],fills,p["rates"][i],self.stress),book["received"])
         if None not in p["legs"] or now>=p["deadline"]:
             self.finish(game,now)
@@ -191,6 +211,10 @@ class Paper:
     def mark(self,now,updated):
         """Conservative liquidation value of recorded fills at available bid depth."""
         self.latest.update(updated)
+        self.peak_locked=max(self.peak_locked,self.capital+self.realized-sum(self.cash))
+        spent=sum(sum(row[k] for k in ("pm_cost","k_cost","pm_fee","k_fee")) for row in self.positions.values())
+        spent+=sum(leg[1]+leg[2] for order in self.pending.values() for leg in order["legs"] if leg)
+        self.peak_open_cost=max(self.peak_open_cost,spent)
         value=sum(self.cash)
         def proceeds(venue,market,side,qty,rate):
             book=self.latest.get((venue,market))
@@ -246,17 +270,20 @@ class Paper:
         if row["status"]!="full":
             self.failure_loss+=max(D(0),-pnl)
         del self.positions[pair]
+        self.mark(now,{})
 
     def metrics(self):
         full=sum(r["status"]=="full" for r in self.executions)
         settled=[r for r in self.executions if r["pnl"] is not None]
         margins=[r["roi"] for r in self.signals if r["eligible"]]
-        return dict(capital=self.capital,latency_ms=self.latency,fee_multiplier=self.stress,
+        return dict(capital=self.capital,latency_ms=self.latency,fee_multiplier=self.stress,depth_factor=self.depth_factor,drop_leg=self.drop_leg,
             detected=len(self.signals),executable=sum(r["eligible"] for r in self.signals),
             attempts=len(self.executions),pending=len(self.pending),full=full,
             success_rate=D(full)/len(self.executions) if self.executions else None,
             settled=len(settled),open_positions=len(self.positions),locked=self.capital+self.realized-sum(self.cash),
             realized_pnl=self.realized,return_on_capital=self.realized/self.capital,
             max_realized_drawdown=self.drawdown,max_marked_drawdown=self.marked_drawdown,failure_losses=self.failure_loss,
+            peak_locked=self.peak_locked,peak_utilization=self.peak_locked/self.capital,peak_open_cost=self.peak_open_cost,
+            incomplete_rate=D(len(self.executions)-full)/len(self.executions) if self.executions else None,
             average_duration_ms=sum(r["last_ms"]-r["first_ms"] for r in self.signals)/len(self.signals) if self.signals else None,
             average_margin=sum(margins)/len(margins) if margins else None)
