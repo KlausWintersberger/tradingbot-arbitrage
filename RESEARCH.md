@@ -1,5 +1,7 @@
 # Initial implementation and verification report
 
+This is the historical Phase 1 report. The [Phase 2 report](PHASE2.md) supersedes its settlement, fee, freshness and timing conclusions.
+
 ## Finding from the first live run
 
 The public APIs returned two common NBA games on November 29, 2026. The saved tape covered Atlanta–New York and Denver–Toronto. Kalshi listed one binary ticker for each team. Polymarket US listed one two-sided book per game. Five sweeps yielded 30 books. A separate local audit reconciled all 2,770 stored levels to their original venue payloads, checked SQLite integrity, and found six agreements in six independent best-bid/best-ask comparisons. All 20 Kalshi observations passed the availability filters. All 10 Polymarket US observations failed the conservative freshness checks. A successful price reconciliation alone does not establish timely executability. [Run and downloadable sample](https://github.com/KlausWintersberger/tradingbot-arbitrage/actions/runs/46316551807)

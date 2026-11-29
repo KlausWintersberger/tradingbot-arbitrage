@@ -1,6 +1,37 @@
 # Research data dictionary
 
-The recorder stores market observations in SQLite. The analyzer opens one consistent read transaction, replays the selected transport and writes UTF-8 CSV files. Prices, payout amounts, costs and fees use US dollars. Quantities count contracts and may be fractional. Ratios are fractions (0.02 means 2%). Empty CSV cells represent missing or inapplicable data. JSON columns retain decimal values as strings when supplied as fixed-point text. Keep all eight exports from one run together.
+## Phase 2 research tables
+
+Use **nba.py analyze** for listing-level matching, signals, paper executions and balances. Run **study.py** into the same directory for the six game, freshness and risk tables below. Run **bench.py** for performance. Their shared keys are native market IDs, the canonical team pair and scheduled tipoff in UTC Unix milliseconds. Blank rates and quantiles represent an empty denominator. Percentile interpolation uses the fractional index `(n-1)*p` in the sorted data.
+
+| Output | Columns | Definition |
+| --- | --- | --- |
+| games.csv | teams, start, pm_listings, kalshi_listings | Alphabetically sorted team codes, scheduled tipoff, distinct market IDs per venue. Coverage includes fixtures observed by the configured collector. |
+| games.csv | pairs, reviewed_pairs, assessment_groups, reasons | Distinct PM/K listing combinations checked, count approved at least once, groups observed for the game, unique settlement decisions. |
+| coverage.csv | distinct_games, matched_games, distinct_pairs, ever_reviewed, rejected_all_observations, rejection_rate | Observed fixture count, fixtures with a pairing, distinct listing pairs, pairs approved at least once, pairs never approved, never-approved fraction of distinct pairs. |
+| coverage.csv | overlap_assessments, jointly_fresh_assessments, gap_runs, gap_sightings, best_normal_net_after_rebate | Repeated paired observations, count jointly fresh at the later receipt, game/direction episodes, total grouped observations inside those episodes, maximum one-contract ordinary-result net over supported rebate comparisons in dollars. |
+| gap_runs.csv | teams, start, pm_team, first_ms, last_ms, span_ms, last_gap_ms | Fixture, team bought on PM, first and last sighting times, their difference, maximum time between consecutive sightings. One observation has zero span. |
+| gap_runs.csv | sightings, first_pm, first_kalshi, first_cost, first_fees, cash_at_risk_if_zero_payout | Count of qualifying game/direction observations, first lowest-cost route's two market IDs, acquisition cost for one whole pair, calculated total fees and loss magnitude at zero joint payout. |
+| gap_runs.csv | fresh_sightings, closed | Sightings with at least one jointly fresh route. True if both mirrored Kalshi routes were observed with sufficient depth and the gap gone. A missing feed cannot establish closure. |
+| exposure.csv | pm, kalshi, pm_side, k_side, at_ms | Market IDs, purchased sides and observation time for the smallest one-contract gross-fee outlay seen on each route and direction. |
+| exposure.csv | cost, fees, outlay, normal_net, independent_floor_net | Sum of depth-walked buy prices, modeled gross fees, their sum, ordinary complementary payout less outlay, and zero joint payout less outlay. The floor is an outer sensitivity bound. |
+| exposure.csv | pm_rebate_estimate, normal_net_after_rebate, joint_fresh, settlement | Estimated PM rebate under the dated program, normal net if collected in full, freshness of both books at the later receipt, and rule-review result. |
+| feed_quality.csv | venue, books, valid, decision_fresh_at_receipt, missing_exchange_time, age_header_unknown | Venue, observations, ingestion passes, quotes independently fresh at their own receipt, missing source timestamps and REST observations missing an explicit Age header. |
+| feed_quality.csv | repeat_depth, changed_depth, repeat_exchange_time, changed_depth_same_timestamp, quote_checks, quote_matches | Same or changed normalized depth since the previous sighting of that instrument, repeated known source times, changed depths sharing a timestamp, independent best-quote checks and exact agreements. Initial sightings have no predecessor. |
+| distributions.csv | venue, variable, n, p50, p95, p99 | Venue or both, measured variable, count, median, 95th and 99th percentiles. Variables are HTTP round trip, source age and independent quote delay in ms, explicit HTTP Age in seconds and observed opportunity span in ms. |
+| benchmarks.csv | mode, metric, unit, n, p50, p95, p99 | Recorded live or controlled replay, operation, ms/one-core CPU percent/resident MiB, sample count and quantiles. Re-running locally preserves live rows but remeasures replay on the current PC. |
+| transport_comparison.csv | venue, market, book_id, rest_sent_ms, rest_received_ms, rest_valid | Same-venue listing and REST book ID, request/receipt UTC milliseconds, recorded ingest validity. |
+| transport_comparison.csv | stream_received_ms, stream_source_time, receipt_gap_ms, comparison | Latest uninterrupted pushed observation known by REST completion, its exchange timestamp, REST receipt minus stream receipt in ms, and reason why comparison is possible or excluded. |
+| transport_comparison.csv | best_prices_agree, full_depth_agrees | Equality of both best ask prices and equality of every normalized side, price and quantity. Only populated for a fresh stream observation preceding the REST request, with no intervening market frame or connection reset. |
+| handshakes.csv | venue, http_status, result, elapsed_ms | Optional production connection check, HTTP status when available, connection or exception category, and wall duration. No authentication or subscription is sent by this test. |
+| books.csv | http | JSON of selected response headers actually supplied, monotonic round-trip and JSON decode times. Absence of Age in this object means unknown. The legacy age field defaults to zero. Original exchange payload is separate. |
+| metrics.csv | depth_factor, drop_leg, peak_locked, peak_utilization, peak_open_cost, incomplete_rate | Fraction of displayed depth available on arrival, venue forced to reject, peak reserved plus invested dollars, peak fraction of initial capital committed, largest sampled acquired cost including fees still at risk, and partial/failed fraction of completed attempts. |
+
+**batches** links the fixture key to its originating sweep, release watermark, first durable transaction time, process CPU and resident memory. A group interrupted before publication stays outside replay until the collector restarts and timestamps its release. **probes** records a stateless guarded decision per fixture, with the number of listing pairs evaluated and elapsed processing, first request-to-decision and last receipt-to-decision milliseconds. **watchlist** limits subscriptions to current market definitions until their expiry. **books.body** includes per-book processing time where instrumented. Legacy tapes can lack these fields.
+
+For price-gap frequency use **gap_runs.csv**. A qualifying sighting requires at least one whole contract on both asks at a combined price below one dollar and both local receipts within three seconds. It may fail fee, settlement or source-age checks. Routes representing the same game and PM team count once per group. A new episode requires an observed closure. A long blind interval can conceal several episodes, so independence and continuous duration remain unobserved. **signals.csv** retains the finer listing-level series for inspection.
+
+The recorder stores market observations in SQLite. The analyzer opens one consistent read transaction, replays the selected transport and writes UTF-8 CSV files. Prices, payout amounts, costs and fees use US dollars. Quantities count contracts and may be fractional. Ratios are fractions (0.02 means 2%). Empty CSV cells represent missing or inapplicable data. JSON columns retain decimal values as strings when supplied as fixed-point text. Keep exports from different recordings and transports in separate directories.
 
 ## Instruments, observations and depth
 
@@ -16,13 +47,13 @@ The recorder stores market observations in SQLite. The analyzer opens one consis
 | instruments | rate | Standard API taker coefficient used in the replay. Null for an unrecognized or expired schedule. |
 | instruments | volume, raw | Reported Kalshi market volume at discovery, and vendor metadata used to define this instrument. PM book volume appears on observations. |
 | books | id, ref | Observation ID in the selected transport, and foreign key to instruments.ref. |
-| books | cycle | REST sweep start in Unix ms, or stream record ID for the WebSocket export. Keep transports in distinct export directories. |
+| books | cycle | Unique REST fixture batch key in Unix ms (sweep key on legacy tapes), or stream record ID for the WebSocket export. Keep transports in distinct export directories. |
 | books | sent, received | Local Unix ms when the REST request began and response finished. Both equal local frame receipt for pushed updates. |
-| books | exchange | Source-supplied time in ISO 8601. Kalshi public REST snapshots omit this field. A stream uses its update or sending timestamp when available. |
+| books | exchange | Source-supplied time in ISO 8601. Kalshi public REST snapshots omit this field. A stream uses its source event timestamp when supplied. Kalshi network queue time alone cannot establish book freshness. |
 | books | age | HTTP Age header in seconds, default zero if absent. Empty for streams. |
 | books | valid | Open, pregame, uncrossed snapshot passing transport freshness checks. A valid snapshot can still be empty on a side. |
 | books | status, volume | Observed market state and exchange-reported traded quantity. Kalshi REST takes these from the latest discovery. PM takes sharesTraded from market statistics. Interpret venue totals separately. |
-| books | quote_check | Optional separate quote read with local receipt ms, bid, ask and boolean match. A failed check can instead contain match and error. Checks run on the first requested verification sweep. |
+| books | quote_check | Optional separate quote read with local receipt ms, bid, ask and boolean match. A failed check can instead contain match and error. New recordings retain the raw check and its HTTP timing when available. Verification runs first and every configured number of sweeps thereafter. |
 | books | raw | Vendor book payload or original WebSocket snapshot/delta frame. |
 | depth | book_id | Join to books.id within the same export. |
 | depth | side, price, qty | YES/NO buy side, executable displayed ask per contract, and displayed quantity at that level. |
@@ -37,7 +68,7 @@ On Kalshi, buying YES takes resting NO bids at the complementary price. Polymark
 | matches | cycle, pm, kalshi | Observation group and corresponding native market IDs. A missing side means the site had no unique counterpart in that group. |
 | matches | reason | Settlement decision or missing/ambiguous fixture explanation. A reviewed match can still have stale or uneconomic prices. |
 | signals | pm, kalshi, pm_side, k_side | Native contract IDs and complementary sides to buy. Mirrored Kalshi listings can generate separate liquidity observations in one game. |
-| signals | first_ms, last_ms | Local receipt times of first and last observations in a continuous episode. Duration is a sampled lower bound. One sighting has duration zero. |
+| signals | first_ms, last_ms | Local decision times of first and last observations in a continuous episode. Their difference is an observed span. The gap may have closed between observations. One sighting has duration zero. |
 | signals | eligible, reason | Whether the base model found a fundable positive worst-case quote on fresh, reviewed books. Reason records review status and any stale-book flag. |
 | signals | qty | At first observation, the tested paired size with greatest estimated worst-case dollars among affordable sizes. Ties favor smaller sizes. |
 | signals | available_qty, executable_qty | Minimum of total displayed ask quantities on the two selected legs, and largest modeled positive worst-case whole quantity meeting depth, cash, review, freshness and scenario size limits. Eligibility describes a quote before latency. |
