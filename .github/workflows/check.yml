@@ -14,3 +14,17 @@ jobs:
       - run: node --test
       - name: Public exchange smoke check
         run: node collector.mjs verify
+      - name: Export research sample
+        run: |
+          mkdir exports
+          for dataset in observations levels terms stats; do
+            node collector.mjs export "$dataset" > "exports/$dataset.ndjson"
+            test -s "exports/$dataset.ndjson"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: market-data-sample
+          path: |
+            markets.sqlite
+            exports/
+          retention-days: 7
