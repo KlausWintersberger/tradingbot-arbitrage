@@ -2,4 +2,5 @@
 .env
 .env.*
 exports/
-node_modules/
+__pycache__/
+.venv/
