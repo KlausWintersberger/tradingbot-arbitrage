@@ -57,11 +57,15 @@ class PublicFeed:
             time.sleep(max(0, self.next_at-time.monotonic()))
             self.next_at = time.monotonic() + (0.55 if self.base == PM else 0.3)
             start = clock()
+            timer = time.perf_counter_ns()
             try:
                 with urlopen(Request(url, headers={"User-Agent":"NBA-research/1.0","Cache-Control":"no-cache"}), timeout=12) as response:
                     body = response.read()
                     received = clock()
                     age = float(response.headers.get("Age", 0))
+                    self.last_http = {k:response.headers.get(k) for k in ("Date","Age","Cache-Control","X-Cache","CF-Cache-Status","Last-Modified","ETag")}
+                    self.last_http["rtt_ms"] = (time.perf_counter_ns()-timer)/1e6
+                    self.last_http["retries"] = attempt
                 return json.loads(body, parse_float=str), start, received, age
             except (OSError, URLError) as err:
                 delay = 2**attempt
@@ -118,19 +122,33 @@ def pm_discover(feed, now, horizon):
             break
     return result
 
+def kalshi_rate(series,event):
+    if event is None:
+        return None
+    kind=event.get("fee_type_override") or series.get("fee_type")
+    multiplier=event.get("fee_multiplier_override")
+    if multiplier is None:
+        multiplier=series.get("fee_multiplier")
+    if kind in {"quadratic","quadratic_with_maker_fees"} and multiplier is not None and number(multiplier)>=0:
+        return str(D(".07")*number(multiplier))
+    return None
+
 def kalshi_discover(feed, now, horizon):
     series = feed.get("/series/KXNBAGAME")[0]["series"]
-    rate = None
-    if series.get("fee_type") in {"quadratic","quadratic_with_maker_fees"} and series.get("fee_multiplier") is not None:
-        rate = str(D(".07")*number(series["fee_multiplier"]))
     groups = {}
+    events = {}
     cursor = ""
     cursors = set()
     while True:
-        page = feed.get("/markets",series_ticker="KXNBAGAME",status="open",limit=1000,cursor=cursor)[0]
-        for m in page["markets"]:
-            if m.get("status")=="active" and m.get("market_type")=="binary" and number(m.get("notional_value_dollars",0))==1:
-                groups.setdefault(m["event_ticker"],[]).append(m)
+        page = feed.get("/events",series_ticker="KXNBAGAME",status="open",with_nested_markets="true",limit=200,cursor=cursor)[0]
+        for event in page["events"]:
+            if event.get("series_ticker")!="KXNBAGAME":
+                continue
+            ticker=event["event_ticker"]
+            events[ticker]={k:v for k,v in event.items() if k!="markets"}
+            for m in event.get("markets",[]):
+                if m.get("event_ticker")==ticker and m.get("status")=="active" and m.get("market_type")=="binary" and number(m.get("notional_value_dollars",0))==1:
+                    groups.setdefault(ticker,[]).append(m)
         cursor = page.get("cursor")
         if not cursor:
             break
@@ -161,7 +179,7 @@ def kalshi_discover(feed, now, horizon):
             terms = [m.get("rules_primary"),m.get("rules_secondary"),series.get("contract_terms_url")]
             result.append(dict(venue="K",market=m["ticker"],event=event,game=game["id"],yes=legs[i],
                 no=legs[1-i],start=start,status=m["status"],terms=terms,rule_hash=digest(terms),
-                rate=rate,volume=m.get("volume_fp"),raw={"market":m,"milestone":game,"series":series}))
+                rate=kalshi_rate(series,events[event]),volume=m.get("volume_fp"),raw={"market":m,"milestone":game,"series":series,"event":events[event]}))
     return result
 
 def levels(pairs):
@@ -201,7 +219,7 @@ def snapshot(feed, m):
              0 <= received-sent <= 3000 and age<=2 and
              (not yes or not no or number(yes[0][0])+number(no[0][0])>=1))
     return dict(sent=sent,received=received,exchange=exchange,age=age,valid=valid,
-                yes=yes,no=no,status=status,volume=volume,raw=raw)
+                yes=yes,no=no,status=status,volume=volume,raw=raw,http=getattr(feed,"last_http",{}))
 
 def compare_quote(feed,m,book):
     key=quote(m["market"],safe="")
@@ -220,4 +238,5 @@ def compare_quote(feed,m,book):
         bid,ask=q.get("yes_bid_dollars"),q.get("yes_ask_dollars")
     derived=[1-number(book["no"][0][0]) if book["no"] else None,number(book["yes"][0][0]) if book["yes"] else None]
     reported=[number(x) if x is not None else None for x in (bid,ask)]
-    return dict(received=t,bid=bid,ask=ask,match=derived==reported and all(x is not None for x in derived))
+    return dict(received=t,bid=bid,ask=ask,match=derived==reported and all(x is not None for x in derived),
+                http=getattr(feed,"last_http",{}),exchange=q.get("transactTime"),raw=raw)
