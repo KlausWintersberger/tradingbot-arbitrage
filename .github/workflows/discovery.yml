@@ -21,7 +21,7 @@ jobs:
         run: |
           python - <<'PY'
           from hashlib import sha256
-          import json, subprocess
+          import json
           from pathlib import Path
           from urllib.request import urlopen
           terms = {}
@@ -35,13 +35,18 @@ jobs:
                           body = res.read(4000000)
                       if not body.startswith(b"%PDF-"):
                           raise ValueError("not a PDF")
-                      doc = subprocess.run(["pdftotext", "-", "-"], input=body, capture_output=True, check=True)
-                      terms[url] = dict(sha256=sha256(body).hexdigest(), text=doc.stdout.decode("utf-8"))
-                  except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                      directory = Path("review-documents") / ("kalshi" if "kalshi" in base else "polymarket-us")
+                      directory.mkdir(parents=True, exist_ok=True)
+                      (directory / (name + ".pdf")).write_bytes(body)
+                      terms[url] = dict(sha256=sha256(body).hexdigest(), bytes=len(body))
+                  except (OSError, ValueError) as exc:
                       terms[url] = dict(error=str(exc))
           Path("rule-documents.json").write_text(json.dumps(terms))
+          if any("error" in doc for doc in terms.values()):
+              raise SystemExit("One or more official documents could not be verified")
           PY
       - run: python -u discovery_sample.py --out evidence.jsonl.gz --cycles 24 --followup
+        if: github.event_name == 'workflow_dispatch'
       - run: git bundle create source.bundle HEAD
       - uses: actions/upload-artifact@v4
         if: always()
@@ -51,4 +56,5 @@ jobs:
             evidence.jsonl.gz
             source.bundle
             rule-documents.json
+            review-documents/
           retention-days: 14
