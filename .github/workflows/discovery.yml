@@ -16,7 +16,32 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -u discovery_sample.py --out evidence.jsonl.gz --cycles 12
+      - name: Verify listing-linked rule documents
+        shell: bash
+        run: |
+          python - <<'PY'
+          from hashlib import sha256
+          import json, subprocess
+          from pathlib import Path
+          from urllib.request import urlopen
+          terms = {}
+          for base, names in [
+              ("https://www.polymarketexchange.com/files/product-terms/", ("CPIC", "RDC", "CPC", "TC", "TAC", "EWC")),
+              ("https://assets.kalshi.com/contract_terms/", ("CPI", "FED", "FEDDECISION", "ECONSTAT", "GLOBALTEMPERATURE", "PHILHIGH", "BTC"))]:
+              for name in names:
+                  url = base + name + ".pdf"
+                  try:
+                      with urlopen(url, timeout=8) as res:
+                          body = res.read(4000000)
+                      if not body.startswith(b"%PDF-"):
+                          raise ValueError("not a PDF")
+                      doc = subprocess.run(["pdftotext", "-", "-"], input=body, capture_output=True, check=True)
+                      terms[url] = dict(sha256=sha256(body).hexdigest(), text=doc.stdout.decode("utf-8"))
+                  except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                      terms[url] = dict(error=str(exc))
+          Path("rule-documents.json").write_text(json.dumps(terms))
+          PY
+      - run: python -u discovery_sample.py --out evidence.jsonl.gz --cycles 24 --followup
       - run: git bundle create source.bundle HEAD
       - uses: actions/upload-artifact@v4
         if: always()
@@ -25,4 +50,5 @@ jobs:
           path: |
             evidence.jsonl.gz
             source.bundle
+            rule-documents.json
           retention-days: 14
