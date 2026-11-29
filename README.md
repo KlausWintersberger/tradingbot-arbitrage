@@ -1,5 +1,7 @@
 # NBA cross-exchange arbitrage research
 
+**Current project direction.** The [Phase 3 market and strategy discovery report](PHASE3.md) compares cross-exchange contracts with single-exchange threshold and outcome portfolios. The [research evidence](phase3-evidence.zip) includes the original public recordings and spreadsheet-ready comparisons. The NBA execution project is paused.
+
 A Windows-compatible Python recorder and paper simulator for pregame, full-game NBA winners on **Polymarket US and Kalshi**. The main research question is whether buying opposite outcomes at the two exchanges can pay back more than the combined cost under *every* permitted settlement. The system records overlapping fixtures even when their terms fail this test. All cash balances and executions are simulated.
 
 ## Phase 2 result and Windows quick start
