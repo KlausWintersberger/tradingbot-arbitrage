@@ -2,12 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { verify as verifySignature,createPrivateKey,createPublicKey } from 'node:crypto';
 import { database,top,matches } from './store.mjs';
-import { capture,verify } from './collector.mjs';
+import { capture,verify,get } from './collector.mjs';
 import { headers } from './stream.mjs';
 const level=(value,qty)=>({px:{value,currency:'USD'},qty});
 const book={marketSlug:'x',bids:[level('0.21','4'),level('0.6','0.01')],offers:[level('0.8','2')]};
 const bbo={marketSlug:'x',bestBid:{value:'0.600'},bestAsk:{value:'0.80'}};
 const reply=obj=>({body:{marketData:obj},raw:JSON.stringify({marketData:obj}),received:'2026-01-01T00:00:00Z'});
+
+test('HTTP 429 honors retry-after before retrying the same public request',async()=>{
+  const delays=[],requests=[];
+  const responses=[new Response(null,{status:429,headers:{'Retry-After':'2'}}),new Response('{"ok":true}')];
+  const fetcher=async url=>{ requests.push(url); return responses.shift(); };
+  const result=await get('/v1/markets',fetcher,async ms=>delays.push(ms));
+  assert.deepEqual(delays,[300,2000,300]);
+  assert.deepEqual(requests,Array(2).fill('https://gateway.polymarket.us/v1/markets'));
+  assert.deepEqual(result.body,{ok:true});
+});
 
 test('top uses positive fractional size and exact decimal comparisons',()=>{
   assert.deepEqual(top({...book,bids:[...book.bids,level('0.99','0')]},'x'),['0.6','0.8']);

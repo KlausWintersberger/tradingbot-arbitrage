@@ -7,16 +7,24 @@ import { headers,streamSession } from './stream.mjs';
 const gateway='https://gateway.polymarket.us';
 const log=(event,detail)=>console.error(JSON.stringify({time:new Date().toISOString(),event,detail}));
 const parse=text=>JSON.parse(text,(k,v,ctx)=>typeof v==='number'?ctx.source:v);
-export async function get(path) {
-  const response=await fetch(gateway+path,{redirect:'error',signal:AbortSignal.timeout(10000)});
-  if (!response.ok) {
+export async function get(path, request=fetch, pause=sleep) {
+  for (let attempt=0; ; attempt++) {
+    await pause(300);
+    const response=await request(gateway+path,{redirect:'error',signal:AbortSignal.timeout(10000)});
+    if (response.ok) {
+      const raw=await response.text();
+      return {raw,received:new Date().toISOString(),body:parse(raw)};
+    }
     const e=Error('HTTP '+response.status+' '+path);
     const retry=response.headers.get('retry-after');
-    e.wait=retry ? (/^\d+$/.test(retry)?Number(retry)*1000:Math.max(0,Date.parse(retry)-Date.now())) : 0;
-    throw e;
+    const requested=retry && (/^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now());
+    e.wait=Math.max(Number(requested)||0,0);
+    await response.body?.cancel();
+    if (attempt>=3 || (response.status!==429 && response.status<500)) throw e;
+    const delay=Math.max(e.wait,1000*2**attempt);
+    log('http_retry',{path,status:response.status,delay});
+    await pause(delay);
   }
-  const raw=await response.text();
-  return {raw,received:new Date().toISOString(),body:parse(raw)};
 }
 
 export async function capture(db,slug,kind,request=get) {
@@ -109,11 +117,18 @@ export async function main([cmd,...args]) {
   log('coverage',args);
   if(cmd==='verify') {
     let passed=false;
+    let errors=0;
     for(const slug of args) {
       try { await capture(db,slug,'metadata'); passed=(await verify(db,slug))||passed; }
-      catch(e) { log('verify_error',{slug,error:e.message}); }
+      catch(e) {
+        errors++;
+        const detail={slug,error:e.message};
+        record(db,slug,'verify_error',JSON.stringify(detail));
+        log('verify_error',detail);
+      }
     }
     db.close();
+    if (errors) throw Error('Unable to verify '+errors+' requested market(s)');
     if (!passed) throw Error('No independently matching nonempty book');
   } else if(cmd==='stream') await Promise.all([stream(db,args),collect(db,args)]);
   else await collect(db,args);
