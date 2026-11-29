@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -32,10 +34,13 @@ jobs:
         run: python nba.py analyze --grid
       - name: Audit every reported REST depth level
         run: python audit.py
+      - name: Preserve the exact Git revision for offline reproduction
+        run: git bundle create source.bundle HEAD
       - uses: actions/upload-artifact@v4
         with:
           name: nba-paper-sample
           path: |
             nba.sqlite
+            source.bundle
             exports/
           retention-days: 7
