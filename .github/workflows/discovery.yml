@@ -1,0 +1,28 @@
+name: Public market feasibility sample
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/discovery.yml']
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -u discovery_sample.py --out evidence.jsonl.gz --cycles 12
+      - run: git bundle create source.bundle HEAD
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase3-public-sample
+          path: |
+            evidence.jsonl.gz
+            source.bundle
+          retention-days: 14
