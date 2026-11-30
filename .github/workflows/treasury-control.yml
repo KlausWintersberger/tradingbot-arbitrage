@@ -2,7 +2,7 @@ name: Treasury auction cash benchmark
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/treasury-control.yml']
+    paths: ['.github/workflows/treasury-control.yml', 'treasury.py', 'treasury_fetch.py']
   workflow_dispatch:
   schedule:
     - cron: '37 22 30 11 *'

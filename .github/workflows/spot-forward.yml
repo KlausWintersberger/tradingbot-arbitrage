@@ -1,0 +1,51 @@
+name: Licensed spot reference
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/spot-forward.yml']
+  schedule:
+    - cron: '37 3 30 11 *'
+    - cron: '37 3 1-8 12 *'
+permissions:
+  contents: read
+concurrency:
+  group: licensed-spot-reference
+  cancel-in-progress: false
+jobs:
+  reference:
+    if: github.repository == 'KlausWintersberger/tradingbot-arbitrage' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the 2026 campaign window
+        id: date
+        shell: bash
+        run: |
+          now=$(date -u +%s)
+          if (( now >= 1795997700 && now < 1796774400 )); then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The fixed capture and catch-up period is closed."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.date.outputs.open == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: steps.date.outputs.open == 'true'
+        with:
+          python-version: '3.13'
+      - name: Verify calendar, coverage and source parser
+        if: steps.date.outputs.open == 'true'
+        run: python -m unittest -v test_spot_forward
+      - name: Capture the pinned archive
+        if: steps.date.outputs.open == 'true'
+        run: python spot_forward.py --out forward-sample
+      - uses: actions/upload-artifact@v4
+        if: steps.date.outputs.open == 'true'
+        with:
+          name: spot-reference-${{ github.run_id }}-${{ github.run_attempt }}
+          path: forward-sample/
+          retention-days: 90
+          if-no-files-found: error
