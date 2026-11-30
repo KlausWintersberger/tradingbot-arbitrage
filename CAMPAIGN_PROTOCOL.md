@@ -1,0 +1,25 @@
+# Seven-day simulated research protocol
+
+Frozen before collection for this experiment. The registered starting revision is 78430d9. The sampling horizon is [2026-11-30 00:15, 2026-12-07 00:15) UTC. Real capital and orders are zero. Phase 3 is development evidence only. This study uses no paid data or infrastructure.
+
+Activation requires existing member authorization for private own-trading research or appropriate written permission. This protocol does not activate the collector. No raw or normalized venue data may be published through CI. The public CI uses synthetic fixtures. The primary adverse interval requires a minimum of 10 independent eligible held-out expiry clusters before an interval can qualify a result.
+
+## Questions and endpoints
+
+1. On Kalshi hourly Bitcoin, does buying YES on the lower threshold, NO on the upper threshold and NO on the contained range yield positive net dollars after realistic acquisition costs and subsequent-book execution? Its joint payout floor is $2 per complete unit for the common index outcome and explicit all-NO outage. As a two-leg control, lower YES and higher NO have a $1 floor. Confirm the same BTC.pdf, BRTI averaging interval, boundary, expiry, rule text, active status and fee metadata at collection. Unresolved overrides or review scenarios remain a risk.
+2. Count fee-positive episodes and executable paper attempts separately. Repeated observations, mirrors and alternative quantities are not independent trials. Gaps censor duration. Use each distinct expiry as a cluster. Show scheduled, observed and missed coverage.
+3. Model fully funded balances of $100, $500, $1,000, $5,000 and $10,000, maximum 10 equal whole units per leg, without borrowing or cross-event collateral credit. Estimate buy/unwind fees per consumed level, account precision sensitivity, capacity, locked capital, worst partial exposure and carry at 5% simple annual. Disclose any unresolved settlement or modeled capital release. Never re-use the same displayed size for overlapping awards.
+4. Evaluate at +100, +500 and +1,000 ms using the next independent observations; report actual arrival lags. Reject request spans above 3 s, gaps above 10 s, expired contracts and missing or invalid data. The adverse case halves depth and moves each ask 1 cent against the buyer, with an explicit unwind cost on incomplete hedges. REST lacks a source sequence or book-change timestamp. All inferred fills from public REST remain indicative.
+5. Frequencies under normal fees and actual capital-weighted net dollars in the conservative +1,000 ms adverse scenario are primary. Other latency knobs, legitimate fee comparisons and full-size quotes are sensitivities. Unobserved fills, maker rebates, queue priority and new fee discounts receive zero credit.
+
+## Sampling and validation
+
+Target at least 30 distinct hourly expiries across seven days. In the primary desktop design, poll at 5-second intervals during the last 8 minutes of each UTC hour, using 8 consecutive eligible $100 bins chosen by pre-observation volume with their exact thresholds. A resource-bounded hosted subset may skip hours, arrive late or miss an expiry. Mark opportunistic commissioning segments separately. Freeze ticker and outcome identity per recorded selection, store exact public responses, hashes, receipt times, failures and overlap. Report opportunistic/primary exposures separately. Exclude all pre-anchor and out-of-window observations from primary claims.
+
+The first five elapsed days are development and the last two are untouched holdout. Assign an expiry wholly to a single block by its UTC expiry time. Count overlapping routes and latency scenarios only once when reporting independent evidence. For a positive research decision require seven-day coverage, at least 30 distinct expiries, positive conservative after-cost results in at least 3 independent held-out expiries, and a positive lower 95% expiry-cluster bootstrap bound with adequate effective cluster count. Increasing sample size, changing candidate definitions or reusing the holdout after inspection requires a new protocol. If no independent qualifying fee-positive episode occurs by campaign end, cease execution development for this candidate. With inadequate data, mark the result inconclusive. No outcome authorizes real capital.
+
+## Other investigations
+
+Separately preregister historical return, benchmark and cost assumptions before retrieving observations. Keep BTC spot trend and mean reversion, equity-market timing, and passive-market-making counterfactuals separate from the prospective test. Compare against cash and buy-and-hold, account for drawdown and uncertainty, record negative results, and disclose hypotheses tested. These parallel studies cannot turn this seven-day sample into a held-out profit claim. The prior 64 rejected NBA listings stay excluded. 
+
+[Kalshi BTC terms](https://assets.kalshi.com/contract_terms/BTC.pdf) · [Fee schedule](https://kalshi.com/docs/kalshi-fee-schedule.pdf) · [Prior investigation](PHASE3.md)
