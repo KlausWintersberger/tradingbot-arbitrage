@@ -1,9 +1,6 @@
 name: Collect published sector fund evidence
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/fund-evidence.yml', 'etf_mirror.py']
 permissions:
   contents: read
 jobs:
@@ -21,7 +18,7 @@ jobs:
       - name: Install the Parquet reader
         run: python -m pip install duckdb==1.4.3
       - name: Retrieve the ten registered funds from the CC0 filing mirror
-        run: python -u etf_mirror.py --out exports/etf-source
+        run: python -u etf_mirror.py --revision a9ace4083d364415e6e558c3514d9e6aa3519519 --out exports/etf-source
       - uses: actions/upload-artifact@v4
         if: always()
         with:

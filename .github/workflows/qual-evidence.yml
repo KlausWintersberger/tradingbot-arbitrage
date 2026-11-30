@@ -1,9 +1,6 @@
 name: Verify reported returns of the investable quality fund
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/qual-evidence.yml']
 permissions:
   contents: read
 jobs:
