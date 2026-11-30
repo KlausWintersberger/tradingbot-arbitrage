@@ -15,7 +15,17 @@ From the repository directory in PowerShell, substituting the downloaded filenam
 ~~~powershell
 Expand-Archive .\treasury-RUN-1.zip -DestinationPath .\exports\treasury-run
 py -3 treasury.py .\exports\treasury-run --out .\exports\treasury-replay
+py -3 verify_treasury.py .\exports\treasury-replay
 py -3 -m unittest -v test_treasury
+~~~
+
+The checked-in [Treasury evidence ZIP](treasury-results.zip) also includes both original downloads and the released CSVs. For a fully offline reproduction:
+
+~~~powershell
+Expand-Archive .\treasury-results.zip -DestinationPath .\exports\treasury-evidence
+py -3 treasury.py .\exports\treasury-evidence\final --out .\exports\treasury-offline
+py -3 verify_treasury.py .\exports\treasury-offline
+py -3 treasury.py .\exports\treasury-evidence\first --compare .\exports\treasury-evidence\final --out .\exports\treasury-offline
 ~~~
 
 To record another snapshot during the window, use `py -3 treasury_fetch.py --out .\exports\treasury-new`. Use a new destination to preserve earlier evidence. Include `--history` for the full 2015-onward study. No Python packages or credentials are required. The new dataset began in October 2026. The sampler records the old and new endpoints, checks applicable shared records and permits auditors to inspect parser failures in the raw artifact. [Treasury data dictionary](https://fiscaldata.treasury.gov/datasets/treasury-securities-auctions-data/) · [Schema migration](https://fiscaldata.treasury.gov/featured-content/treasury-auctions-data-updates-enhancements/) · [Fiscal Data commercial and noncommercial reuse terms](https://fiscaldata.treasury.gov/about-us/)

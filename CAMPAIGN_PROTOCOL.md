@@ -20,6 +20,6 @@ The first five elapsed days are development and the last two are untouched holdo
 
 ## Other investigations
 
-Separately preregister historical return, benchmark and cost assumptions before retrieving observations. Keep BTC spot trend and mean reversion, equity-market timing, and passive-market-making counterfactuals separate from the prospective test. Compare against cash and buy-and-hold, account for drawdown and uncertainty, record negative results, and disclose hypotheses tested. These parallel studies cannot turn this seven-day sample into a held-out profit claim. The prior 64 rejected NBA listings stay excluded. 
+Separately preregister historical return, benchmark and cost assumptions before retrieving observations. Keep BTC spot trend and mean reversion, equity-market timing, and passive-market-making counterfactuals separate from the prospective test. Compare against cash and buy-and-hold, account for drawdown and uncertainty, record negative results, and disclose hypotheses tested. These parallel studies cannot turn this seven-day sample into a held-out profit claim. The prior 64 rejected NBA listings stay excluded.
 
 [Kalshi BTC terms](https://assets.kalshi.com/contract_terms/BTC.pdf) · [Fee schedule](https://kalshi.com/docs/kalshi-fee-schedule.pdf) · [Prior investigation](PHASE3.md)
