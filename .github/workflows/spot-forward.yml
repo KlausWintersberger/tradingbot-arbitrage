@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths: ['.github/workflows/spot-forward.yml', 'spot_forward.py']
   schedule:
-    - cron: '37 3 30 11 *'
-    - cron: '37 3 1-8 12 *'
+    - cron: '37 9 30 11 *'
+    - cron: '37 9 1-8 12 *'
 permissions:
   contents: read
 concurrency:
