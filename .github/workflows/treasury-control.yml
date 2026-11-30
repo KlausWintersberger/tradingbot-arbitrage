@@ -1,0 +1,54 @@
+name: Treasury auction cash benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/treasury-control.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '37 22 30 11 *'
+    - cron: '37 22 1-6 12 *'
+permissions:
+  contents: read
+concurrency:
+  group: november-2026-treasury-control
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository == 'KlausWintersberger/tradingbot-arbitrage' && github.ref == 'refs/heads/main' && github.event.repository.private == false && github.event.repository.fork == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the exact UTC campaign window
+        id: gate
+        shell: bash
+        run: |
+          now=$(date -u +%s)
+          start=$(date -ud '2026-11-30 00:15:00Z' +%s)
+          end=$(date -ud '2026-12-07 00:15:00Z' +%s)
+          if (( now >= start && now < end )); then echo 'open=true' >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.open == 'true'
+        with:
+          persist-credentials: false
+      - name: Observe published auction results
+        id: capture
+        if: steps.gate.outputs.open == 'true'
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" ]]; then args+=(--history); fi
+          python treasury_fetch.py --out treasury-observation "${args[@]}"
+          size=$(du -sb treasury-observation | cut -f1)
+          if (( size > 3000000 )); then echo 'Archive exceeds the 3 MB bound'; exit 1; fi
+      - name: Replay fixed cash benchmark
+        if: steps.capture.outcome == 'success' && hashFiles('treasury.py') != ''
+        run: |
+          python treasury.py treasury-observation --out treasury-observation/report
+          python treasury.py treasury-observation --compare --out treasury-observation/report
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.capture.outcome == 'success'
+        with:
+          name: treasury-${{ github.run_id }}-${{ github.run_attempt }}
+          path: treasury-observation/
+          retention-days: 14
+          if-no-files-found: error
