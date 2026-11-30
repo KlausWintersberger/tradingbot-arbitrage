@@ -2,6 +2,7 @@
 import unittest
 
 from etf_data import Catalog, nav_rows
+from etf_mirror import COLUMNS, catalog
 
 
 class SecETFDataTests(unittest.TestCase):
@@ -35,3 +36,15 @@ class SecETFDataTests(unittest.TestCase):
         parser=Catalog()
         parser.feed('<a href="https://unrelated.net/2020q3_nport.zip">No</a><a href="/files/2020q3_nport.zip">Yes</a>')
         self.assertEqual(parser.urls,{"2020q3":"https://www.sec.gov/files/2020q3_nport.zip"})
+
+    def test_mirror_requires_license_revision_and_complete_quarters(self):
+        siblings = [{"rfilename": f"{table}/year=2025/quarter=1/data.parquet"} for table in COLUMNS]
+        metadata = {"sha": "a"*40, "cardData": {"license": "cc0-1.0"}, "siblings": siblings}
+        sha, periods, missing = catalog(metadata, "2025q1", "2025q2")
+        self.assertEqual((sha, list(periods), missing), ("a"*40, ["2025q1"], ["2025q2"]))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            catalog(dict(metadata, siblings=siblings[1:]), "2025q1", "2025q2")
+        with self.assertRaisesRegex(ValueError, "CC0"):
+            catalog(dict(metadata, cardData={}), "2025q1", "2025q2")
+        with self.assertRaisesRegex(ValueError, "immutable"):
+            catalog(dict(metadata, sha="main"), "2025q1", "2025q2")
