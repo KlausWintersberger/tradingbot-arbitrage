@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from etf_study import (SECTORS,SYMBOLS,Return,audit_fractional,coverage,decision_cutoff,fractional,load_prices,
+from etf_study import (SECTORS,SYMBOLS,Return,audit_fractional,coverage,decision_cutoff,decisions,fractional,load_prices,
                        load_returns,metrics,paired_interval,select,serial,whole,yyyymm)
 
 
@@ -78,6 +78,15 @@ class ETFTests(unittest.TestCase):
         row=[(201501,1.1)]
         self.assertIsNone(paired_interval(row,row))
         self.assertEqual(paired_interval(row*13,row*13),(0.,0.,0.))
+
+    def test_partial_retrospective_paths_cannot_pass_gate(self):
+        base=dict(period="validation",account="fractional",sizing_balance=1,bps=5,
+                  complete_required_period=False,max_month_end_drawdown=0)
+        records=[{**base,"portfolio":mode,"multiple":x} for mode,x in
+                 (("rotation",2),("eventual_returns_diagnostic",4),("broad",1),("equal_sectors",1))]
+        self.assertTrue(all(row["result"] is None for row in decisions(records,[])))
+        eventually_known=[{**row,"complete_required_period":True} for row in records if row["portfolio"]!="rotation"]
+        self.assertTrue(all(row["result"] is None for row in decisions(eventually_known,[])))
 
     def test_independent_calculation_and_multi_month_hold(self):
         i=self.i

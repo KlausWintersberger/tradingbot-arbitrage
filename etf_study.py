@@ -315,7 +315,9 @@ def decisions(summaries,intervals):
                             i["complete_required_period"] and i["reference"]==ref),None)
                         checked.append(dict(account=account,sizing_balance=b,period=period,bps=bp,
                               criterion="positive_lower_bound_vs_"+ref,result=interval["lower_95"]>0 if interval else None))
-                    dd=rows["rotation"]["max_month_end_drawdown"]>=rows["broad"]["max_month_end_drawdown"] if rows else None
+                    dd=None
+                    if "rotation" in rows and "broad" in rows:
+                        dd=rows["rotation"]["max_month_end_drawdown"]>=rows["broad"]["max_month_end_drawdown"]
                     checked.append(dict(account=account,sizing_balance=b,period=period,bps=bp,
                                         criterion="drawdown_no_worse_than_broad",result=dd))
     return checked

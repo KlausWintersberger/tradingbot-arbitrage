@@ -1,6 +1,6 @@
 # Trading strategy research
 
-**No active strategy has earned an allocation. Real capital at risk is $0.** The [Phase 4 research report](PHASE4.md) ranks the alternatives, compares five starting balances and explains what it would take to change that decision. The project studies an independent trader's costs and execution constraints using Python and public or appropriately licensed data. All executions and cash flows in the code are simulations.
+**No active strategy has earned an allocation. Real capital at risk is $0.** The [Phase 5 report](PHASE5.md) tests whether the Phase 4 academic industry result carried over to funds a small account could actually buy. Sector rotation failed its eleven-year validation against SPY. [Fund performance and dollar results](ISSUER_NAV.md) · [Broker and whole-share assumptions](FRACTIONAL.md) · [Investable quality follow-up](QUAL.md) · [Earlier Phase 4 comparison](PHASE4.md)
 
 ## Try it on Windows
 
@@ -11,9 +11,10 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-stream.txt
 .\.venv\Scripts\python.exe -m unittest -v
 .\.venv\Scripts\python.exe verify_phase4.py
+.\.venv\Scripts\python.exe verify_phase5.py
 ~~~
 
-The last command checks the saved research from disk. To inspect the licensed historical BTC data in a spreadsheet, extract `history-results.zip` into a new folder and open its CSVs. The reports below describe dates, costs, variables and benchmark definitions.
+The verifiers check the saved research offline. For Phase 5, the [SEC fund data](etf-source.zip), [Q3 supplement](etf_filings_2026q3.csv), [SEC replay](etf-results.zip), [issuer-NAV portfolio summaries](issuer-nav-results.zip), [quality portfolios](quality-results.zip), [investable quality results](qual-results.zip) and [BTC rebalancing results](rebalance-results.zip) include spreadsheet-readable data. The dated methods, original source links and additional reproduction commands are in the [Phase 5 report](PHASE5.md). To inspect the licensed historical BTC data, extract `history-results.zip` into a new folder.
 
 | Research question | Report | Downloadable results |
 |---|---|---|

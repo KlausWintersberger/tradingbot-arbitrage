@@ -15,11 +15,14 @@ from time import perf_counter
 from zipfile import ZipFile
 
 import etf_study
+import qual_analysis
 import quality_research
 import rebalance
 from verify_phase4 import compare, table
 
 ARCHIVES = {
+    "issuer-nav-results.zip": "5a6396a1f8e7d36d7c955f38ec15c1855be6813fc75a800fbcebcfe104169fa4",
+    "qual-results.zip": "854999f86ed0259724c00e77fff40712e7893d9776ca31906a22dac0fd82eff6",
     "history-results.zip": "8b6a6772dcf1be74bf75f8918b41eb918816c28ba96f44d4c89512afdaca448e",
     "rebalance-results.zip": "d99134ce6300e5b0048f5a3b86a4f9759c55a9e424429ddc5001611433387eac",
     "quality-results.zip": "cbb789ca034fb0be9b349bc0473ab1aac52e203554bb3495c9a090bb128773ae",
@@ -139,6 +142,17 @@ def verify(root, temp, french):
         require(digest((root/name).read_bytes()) == expected, "Published archive checksum mismatch: " + name)
     merged = temp/"etf_monthly.csv"
     audit_source(root, merged)
+    # Text checkouts can use CRLF on Windows. Match the archived LF source bytes.
+    qual_source = temp/"qual_vintages.csv"
+    supplement = temp/"etf_filings_2026q3.csv"
+    for path in (qual_source, supplement):
+        path.write_bytes((root/path.name).read_bytes().replace(b"\r\n", b"\n"))
+    with ZipFile(root/"qual-results.zip") as z:
+        sources = json.loads(z.read("input_sha256.json"))
+        require(sources["qual"] == digest(qual_source.read_bytes()) and
+                sources["spy_supplement"] == digest(supplement.read_bytes()),
+                "QUAL disclosure inputs do not match the result archive")
+    print("Investable QUAL and issuer NAV portfolio archives authenticated.")
     for filename, label, columns in (("quality-results.zip","quality","quality_metrics.csv"),
                                     ("etf-results.zip","ETF","summary.csv")):
         with ZipFile(root/filename) as z:
@@ -170,6 +184,10 @@ def verify(root, temp, french):
     etf_study.write(results, replay, dict(monthly=merged,factors=factors))
     counts = check_replay(root/"etf-results.zip",replay,temp)
     print(f"ETF: all {sum(counts.values())} rows of {len(counts)} tables regenerated from filed returns and the original bill series.")
+    qual_replay = temp/"qual.zip"
+    qual_analysis.run(qual_source, root/"etf-source.zip", supplement, factors, qual_replay)
+    counts = check_replay(root/"qual-results.zip", qual_replay, temp)
+    print(f"QUAL: all {sum(counts.values())} rows of {len(counts)} tables regenerated.")
 
 
 if __name__ == "__main__":
