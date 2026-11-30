@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 REPO = "ff137/bitstamp-btcusd-minute-data"
@@ -41,6 +42,18 @@ def get(url,limit,range_header=None):
 
 def git_blob(data):
     return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+
+
+def get_update(source):
+    """Some GitHub CDN routes explicitly decline suffix ranges; use the same pinned file."""
+    try:
+        return get(source,FULL_CAP,"bytes=-"+str(TAIL_SIZE)),None
+    except HTTPError as err:
+        if err.code not in {416,501}:
+            raise
+        reason=err.code
+        err.close()
+    return get(source,FULL_CAP),reason
 
 
 def verify_header(source):
@@ -155,7 +168,7 @@ def capture(out,revision=None):
     if git_blob(terms)!=LICENSE_BLOB:
         raise ValueError("Source license changed; review before redistributing observations")
     source=root+"/"+UPDATE
-    body,status,content_range=get(source,FULL_CAP,"bytes=-"+str(TAIL_SIZE))
+    (body,status,content_range),fallback_status=get_update(source)
     lines,size,suffix=decode_window(body,status,content_range)
     if suffix:
         verify_header(source)
@@ -167,6 +180,7 @@ def capture(out,revision=None):
     hourly=csv_bytes(rows[0].keys(),(r.values() for r in rows))
     meta=dict(source=source,revision=revision,request_start_utc=began.isoformat(),received_utc=completed.isoformat(),
               anchor_utc=utc(START),end_exclusive_utc=utc(END),response_status=status,
+              range_fallback_http_status=fallback_status,
               content_range=content_range,source_file_bytes=size,transferred_csv_bytes=len(body),
               transfer_sha256=hashlib.sha256(body).hexdigest(),minute_csv_sha256=hashlib.sha256(data).hexdigest(),
               hourly_csv_sha256=hashlib.sha256(hourly).hexdigest(),latest_archive_minute_end_utc=utc(latest+60),

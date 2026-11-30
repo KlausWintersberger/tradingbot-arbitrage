@@ -1,9 +1,27 @@
 import unittest
 from decimal import Decimal
-from spot_forward import END, START, decode_window, hour_rows, parse
+from unittest.mock import call, patch
+from urllib.error import HTTPError
+from spot_forward import END, START, FULL_CAP, TAIL_SIZE, decode_window, get_update, hour_rows, parse
 
 
 class SpotForwardTests(unittest.TestCase):
+    def test_unsupported_suffix_retries_the_same_pinned_url_with_byte_limit(self):
+        for code in (416,501):
+            url="https://example.org/pinned.csv"
+            failure=HTTPError(url,code,"Unsupported client range",{},None)
+            result=(b"full file",200,"")
+            with patch("spot_forward.get",side_effect=[failure,result]) as fetch:
+                self.assertEqual(get_update(url),(result,code))
+                self.assertEqual(fetch.call_args_list,[call(url,FULL_CAP,"bytes=-"+str(TAIL_SIZE)),call(url,FULL_CAP)])
+
+    def test_forbidden_file_is_never_retried(self):
+        error=HTTPError("https://example.org/pinned.csv",403,"Forbidden",{},None)
+        with patch("spot_forward.get",side_effect=error) as fetch:
+            with self.assertRaises(HTTPError):
+                get_update("https://example.org/pinned.csv")
+            self.assertEqual(fetch.call_count,1)
+
     def test_locked_campaign_window_and_calendar_hour_edges(self):
         hours=hour_rows({},END)
         self.assertEqual(len(hours),169)
