@@ -198,4 +198,3 @@ if __name__ == "__main__":
         acquire(args.out, args.first_filed, args.last_filed, args.cap)
     except HTTPError as exc:
         sys.exit(f"SEC HTTP {exc.code}. Use the published quarterly N-PORT files (etf_data.py) or run later from an authorized connection.")
-
