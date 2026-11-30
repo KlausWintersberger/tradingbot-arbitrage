@@ -45,13 +45,16 @@ def capture(directory, *, history=False):
     pieces = []
     for name in (LEGACY, CURRENT):
         earliest = max(lower, date(2026, 10, 1)) if name == CURRENT else lower
-        filters = f"record_date:gte:{earliest},record_date:lte:{now.date()},security_type:eq:Bill"
+        # Results can be public before their issue/record date. Filter by the actual
+        # tender date and keep the raw record date separately as provenance.
+        date_field = "auction_date" if name == LEGACY else "comp_auction_close_date"
+        filters = f"{date_field}:gte:{earliest},{date_field}:lte:{now.date()},security_type:eq:Bill"
         # The original data dictionary uses 4-Week. The v2 schema is sampled separately by bill type.
         if name == LEGACY:
             filters += ",security_term:eq:4-Week"
         count = pages = 0
         for page in range(1, 15):
-            params = {"filter": filters, "sort": "record_date,cusip", "page[size]": 200, "page[number]": page}
+            params = {"filter": filters, "sort": date_field+",cusip", "page[size]": 200, "page[number]": page}
             url = BASE + name + "?" + urlencode(params)
             raw = request_page(url)
             received = datetime.now(timezone.utc)

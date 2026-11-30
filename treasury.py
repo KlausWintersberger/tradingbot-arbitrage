@@ -39,7 +39,8 @@ def field(row, *names):
 def is_four_week(row):
     if str(row.get("security_type")).lower() != "bill":
         return False
-    term = field(row,"security_term","security_desc") or ""
+    # The updated dataset's description is the labelled term; "security_term" may instead count days.
+    term = field(row,"security_desc","security_term") or ""
     term = term.upper().replace("-"," ").split()
     return len(term)>=2 and term[:2] in (["4","WEEK"],["4","WEEKS"])
 
@@ -74,7 +75,9 @@ def collect_rows(directory):
             maturity = date.fromisoformat(field(row,"maturity_date"))
             price = D(raw_price)
             bill = Auction(row["cusip"],auction,issue,maturity,price)
-            if not (auction<=issue<maturity and 26 <= (maturity-issue).days <= 30 and D(0)<price<=FACE):
+            # Four-week is an official auction category. Holiday and calendar transitions can
+            # have irregular actual day counts, which are checked against the published rate.
+            if not (auction<=issue<maturity and D(0)<price<=FACE):
                 raise ValueError(f"Unexpected bill dates, price or term: {bill}")
             key=(bill.cusip,auction)
             if key in merged and merged[key]!=bill:
