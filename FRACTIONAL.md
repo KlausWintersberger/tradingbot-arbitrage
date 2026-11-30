@@ -16,4 +16,17 @@ Start every contiguous evaluation period in cash. Compute an equal dollar budget
 
 Interest accrues on the cash left after the opening rebalance. Cash dividends become available on the first observed session on or after payment. Ex-date holders keep the entitlement when they sell before payment. Integer splits update the held units. The September 2016 XLF share distribution creates a separate XLRE claim. Sell that claim on the payment session at XLRE NAV less costs as a proxy for cash in lieu and sale of whole units. Broker allocations, actual cash in lieu and executable prices are unobserved. An uneconomic sale leaves the asset marked and unspent.
 
-At the end, sell transferable holdings using the same order rules. Report cash actually available, the mark of any unpaid claim or uneconomic residue, and total marked wealth separately. These include assumed NAV marks, spread/commission allowances and bill interest. The cash-only terminal figure is a conservative liquidity measure. Opening equity, orders, marked/executable terminal amounts, costs and turnover are independently checkable in synthetic tests. Keep issuer workbooks and derived private outputs outside Git.
+At the end, sell transferable holdings using the same order rules. Report cash after assumed trade settlement, the mark of any unpaid claim or uneconomic residue, and total marked wealth separately. These include assumed NAV marks, spread/commission allowances and bill interest. The cash-only terminal figure is a conservative liquidity measure. Opening equity, orders, marked/executable terminal amounts, costs and turnover are independently checkable in synthetic tests. Keep issuer workbooks and derived private outputs outside Git.
+
+## Reproduce on Windows
+
+Place the eleven original issuer daily NAV workbooks (the nine sector funds, SPY and XLRE), the issuer distribution workbook, and the US monthly Fama–French ZIP in the same private folder. Use the unchanged issuer file names described in `issuer_nav.py`. The adapter ranks the sectors using pay-date reinvestment and uses ex-date reinvestment for the SPY return reference. The simulated accounts carry cash entitlements to actual payment. The study starts fresh on each continuous block of jointly covered months.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest test_fund_lots -v
+.\.venv\Scripts\python.exe fund_lots.py "$env:USERPROFILE\Downloads" --out "$env:LOCALAPPDATA\tradingbot-research\fund-lots.csv"
+```
+
+The private CSV identifies the date range, portfolio, initial dollars, one-way basis points and order policy in each row. `terminal_marked` is cash plus the end NAV of unsold units and claims. `available_cash` is the cash balance after assumed settlement of terminal sales. Monthly NAV bookkeeping credits sale proceeds for reinvestment at the same rebalance and omits any withdrawal delay or interest timing during broker settlement. `net_marked_pnl` is marked wealth less starting dollars. `total_cost` sums modeled tickets and proportional charges in dollars. `executed_orders` counts each modeled purchase or sale. `skipped_size_or_economics` counts order attempts failing the lot size, $1 floor or minimum viable sale proceeds. `gross_traded_dollars` sums the purchase and sale notionals. `mean_cash_weight` is the mean post-rebalance opening cash fraction. Mark-to-market metrics include outstanding claims. Bills are a return-series proxy with no fund restrictions or minimums. Taxes and realized brokerage fills are outside the model.
+
+See [FUND_ACCESS.md](FUND_ACCESS.md) for the broker rules, fees and corporate actions, and [LOTS.md](LOTS.md) for independent fiscal-end price-unit checks.
