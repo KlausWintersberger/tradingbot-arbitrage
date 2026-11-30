@@ -1,12 +1,11 @@
 name: Public market feasibility sample
 on:
   workflow_dispatch:
-  push:
-    paths: ['.github/workflows/discovery.yml']
 permissions:
   contents: read
 jobs:
   sample:
+    if: github.event.repository.private && vars.PRIVATE_RESEARCH_AUTHORIZED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
