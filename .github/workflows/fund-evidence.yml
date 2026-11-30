@@ -1,0 +1,26 @@
+name: Collect published sector fund evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fund-evidence.yml', 'etf_data.py']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    if: github.repository == 'KlausWintersberger/tradingbot-arbitrage' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve the ten registered funds from public SEC filings
+        run: python -u etf_data.py --out exports/etf-source
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sec-fund-evidence
+          path: exports/etf-source/
+          retention-days: 7
+          if-no-files-found: warn
