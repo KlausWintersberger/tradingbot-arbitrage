@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import time
+import zipfile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -21,6 +22,21 @@ START = date(2017, 1, 1)
 TERMINAL = date(2026, 11, 1)
 DAILY_FIELDS = ("date", "open", "high", "low", "close", "volume_btc",
                 "first_print_minute_utc", "last_print_minute_utc", "traded_minutes")
+RELEASE_FILES = ("DATA_LICENSE.md","backtest_summary.csv","btc_usd_daily.csv.gz","holdout_equity.csv",
+                 "holdout_intervals.csv","holdout_trades.csv","provenance.json")
+ATTRIBUTION = """# Attribution and reuse
+
+Adapted Bitstamp BTC/USD daily candles and related exports are CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Zielak (mczielinski), Bitcoin Historical Data, Kaggle. Historical records through January 7, 2025. CC BY-SA 4.0.
+https://www.kaggle.com/datasets/mczielinski/bitcoin-historical-data
+
+Bitstamp BTC/USD minute data, github.com/ff137/bitstamp-btcusd-minute-data. Subsequent updates are CC BY 4.0.
+https://github.com/ff137/bitstamp-btcusd-minute-data/blob/main/DATA_LICENSE
+
+We aggregated positive-volume minutes into daily UTC OHLCV, added coverage columns, selected dates, and computed historical strategy results. These modifications are provided under CC BY-SA 4.0. The publishers do not endorse this adaptation.
+"""
 
 
 def epoch(day):
@@ -129,17 +145,34 @@ def download(out, revision=None):
                     days=len(daily), first=daily[0]["date"], last=daily[-1]["date"])
     dataset_path.write_bytes(gzip.compress(canonical,mtime=0))
     (out/"provenance.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
+    (out/"DATA_LICENSE.md").write_bytes(ATTRIBUTION.encode("utf-8"))
     print(json.dumps(metadata))
+
+
+def package(out, destination):
+    """Create the seven-file release in byte-sorted order with fixed ZIP metadata."""
+    # Pre-read the allowlist so a missing input cannot leave half an archive.
+    files = [(name,(out/name).read_bytes()) for name in sorted(RELEASE_FILES)]
+    with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_STORED) as archive:
+        for name, data in files:
+            info=zipfile.ZipInfo(name,(2026,11,30,0,0,0))
+            info.create_system=3
+            info.external_attr=0o100644 << 16
+            archive.writestr(info,data)
+    print(f"{destination}: {hashlib.sha256(destination.read_bytes()).hexdigest()}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("download","analyze"))
+    parser.add_argument("command", choices=("download","analyze","pack"))
     parser.add_argument("--out",type=Path,default=Path("history_evidence"))
     parser.add_argument("--revision",help="Full source commit SHA for a byte-verifiable re-download")
+    parser.add_argument("--archive",type=Path,default=Path("history-results.zip"),help="New output path for pack")
     args = parser.parse_args()
     if args.command == "download":
         download(args.out,args.revision)
+    elif args.command=="pack":
+        package(args.out,args.archive)
     else:
         from history_models import analyze
         analyze(args.out)

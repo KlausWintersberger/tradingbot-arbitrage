@@ -2,5 +2,6 @@
 .env
 .env.*
 exports/
+history_evidence/
 __pycache__/
 .venv/

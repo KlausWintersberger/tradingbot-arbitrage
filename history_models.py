@@ -1,5 +1,4 @@
 """Offline historical simulation with a frozen signal, cash accounting and paired uncertainty."""
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal as D, ROUND_DOWN
@@ -176,6 +175,32 @@ def write_table(path,rows):
         writer.writerows(rows)
 
 
+def continuous_size_check(bars,lo,hi,model,starting,fee,slip):
+    """Independent multiplicative return calculation with continuously divisible units."""
+    wealth=float(starting)
+    long=False
+    for i in range(lo,hi):
+        want=long
+        if model=="passive_btc":
+            want=True
+        elif model in ("trend90","reversal7") and bars[i].day.weekday()==0:
+            length=90 if model=="trend90" else 7
+            last=i-2
+            # Use exact decimal input on the equality boundary in both implementations.
+            threshold=sum(b.close for b in bars[last-length+1:last+1])
+            want=(bars[last].close*length>threshold if model=="trend90" else bars[last].close*length<threshold)
+        if want and not long:
+            wealth/=((1+fee/10000)*(1+slip/10000))
+        if long and not want:
+            wealth*=(1-fee/10000)*(1-slip/10000)
+        if want:
+            wealth*=float(bars[i+1].op/bars[i].op)
+        long=want
+    if long:
+        wealth*=(1-fee/10000)*(1-slip/10000)
+    return wealth
+
+
 def analyze(out):
     bars=load_bars(out)
     totals,ci,trades,curve=[],[],[],[]
@@ -187,6 +212,8 @@ def analyze(out):
                 marks_by_model={}
                 for model in MODELS:
                     metrics,marks,fills=simulate(bars,lo,hi,model,cap,fee,slip)
+                    alternate=continuous_size_check(bars,lo,hi,model,cap,fee,slip)
+                    metrics["continuous_size_check_delta_usd"]=metrics["final_usd"]-alternate
                     marks_by_model[model]=marks
                     totals.append(dict(fold=fold,start=start.isoformat(),end=end.isoformat(),cost=scenario,
                                        fee_bps=fee,slippage_bps=slip,starting_usd=cap,model=model,**metrics))

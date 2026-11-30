@@ -1,13 +1,33 @@
 """Independent accounting, causality, data integrity and bootstrap checks."""
 from datetime import date, timedelta
 from decimal import Decimal as D
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 from history_models import Bar,block_ci,simulate,target,transact
-from history_research import aggregate,epoch
+from history_research import RELEASE_FILES,aggregate,epoch,package
 
 
 class HistoricalResearchTests(unittest.TestCase):
+    def test_archive_is_deterministic_and_allowlisted(self):
+        with TemporaryDirectory() as temp:
+            folder=Path(temp)
+            with self.assertRaises(FileNotFoundError):
+                package(folder,folder/"incomplete.zip")
+            self.assertFalse((folder/"incomplete.zip").exists())
+            for name in RELEASE_FILES:
+                (folder/name).write_bytes(name.encode())
+            (folder/"extra.tmp").write_bytes(b"ignore")
+            package(folder,folder/"first.zip")
+            package(folder,folder/"second.zip")
+            self.assertEqual((folder/"first.zip").read_bytes(),(folder/"second.zip").read_bytes())
+            with ZipFile(folder/"first.zip") as z:
+                self.assertEqual(z.namelist(),sorted(RELEASE_FILES))
+            with self.assertRaises(FileExistsError):
+                package(folder,folder/"first.zip")
+
     def test_weekly_signal_uses_saturday_not_sunday_or_monday(self):
         monday=date(2025,1,6)
         bars=[Bar(monday+timedelta(days=i-100),D("20"),D("20"),D(5)) for i in range(101)]
